@@ -64,6 +64,22 @@ sensor:
       minutes: 1
 
 input_number:
+  battery_response_settle_seconds:
+    name: "Battery response settling time"
+    min: 1
+    max: 60
+    step: 1
+    unit_of_measurement: "s"
+    mode: box
+    initial: 10
+  battery_fast_weight:
+    name: "Battery fast CT contribution"
+    min: 0
+    max: 100
+    step: 5
+    initial: 0
+    unit_of_measurement: "%"
+    mode: slider
   battery_damping_percent:
     name: "Battery control damping"
     min: 1
@@ -104,6 +120,14 @@ input_number:
     unit_of_measurement: "kW"
 
 input_boolean:
+  boiler_block_battery:
+    name: "Boiler block battery charging"
+    initial: false
+  # Virtual plug state: last requested relay state, NOT whether the thermostat
+  # is heating. No initial value: preserve the request across HA restarts.
+  boiler_requested_on:
+    name: "Boiler requested on"
+    icon: mdi:power-plug
   force_cheap_energy:
     name: "Force Cheap Energy"
     icon: mdi:flash
@@ -332,3 +356,128 @@ script battery:
     - action: script.battery_power_limit_adjust
       data:
         direction: decrease
+
+# Fast CT support: domoticz/in, CT:power_median only. CT must measure the whole
+# grid connection INCLUDING the battery. CT2/inverter must not be added again.
+# MQTT payloads have no source timestamp: alignment uses reception time.
+# CT expires after 15 s; the smart-meter reference expires after 120 s.
+# After a battery command, wait for a fresh CT sample beyond the settling time
+# and establish a new reference. Never substitute commanded power for actual
+# power. Changes during settling are left to the normal smart-meter controller.
+# Watchdog only invalidates a reference; normal smart-meter control continues.
+# Sign: positive CT power is import, so CT surplus is minus the sum / 1000.
+template battery_fast:
+- triggers:
+  - trigger: mqtt
+    topic: domoticz/in
+    id: ct
+  - trigger: homeassistant
+    event: start
+    id: startup
+  conditions:
+  - condition: template
+    value_template: '{{ trigger.id == ''startup'' or (trigger.payload_json is defined and trigger.payload_json
+      is mapping and trigger.payload_json.get(''name'') == ''CT:power_median'') }}'
+  variables:
+    payload: '{{ trigger.payload_json | default({}) }}'
+    phases: '{{ (payload.get(''svalue'', '''') | string).split('';'') }}'
+    valid_ct: '{{ trigger.id == ''ct'' and phases | length == 3 and is_number(phases[0]) and is_number(phases[1])
+      and is_number(phases[2]) }}'
+  sensor:
+  - name: Battery CT surplus
+    unique_id: battery_ct_surplus
+    default_entity_id: sensor.battery_ct_surplus
+    unit_of_measurement: kW
+    device_class: power
+    state_class: measurement
+    state: '{{ -((phases[0] | float) + (phases[1] | float) + (phases[2] | float)) / 1000 if valid_ct else none
+      }}'
+    attributes:
+      received_at: '{{ as_timestamp(now()) if valid_ct else 0 }}'
+      battery_command_kw: '{{ states(''input_number.real_time_battery_power'') | float(0) }}'
+- triggers:
+  - trigger: event
+    event_type: battery_fast_anchor
+    id: anchor
+  - trigger: state
+    entity_id: sensor.battery_ct_surplus
+    id: ct
+  - trigger: state
+    entity_id: input_number.battery_fast_weight
+    to: null
+    id: weight
+  - trigger: state
+    entity_id: input_number.battery_response_settle_seconds
+    to: null
+    id: settling_setting
+  - trigger: homeassistant
+    event: start
+    id: startup
+  - trigger: time_pattern
+    seconds: /1
+    id: watchdog
+  conditions:
+  - condition: template
+    value_template: |-
+      {{ trigger.id != 'watchdog' or
+         (state_attr('sensor.battery_fast_surplus', 'ready') == true and
+          (as_timestamp(now()) - (state_attr('sensor.battery_ct_surplus', 'received_at') | float(0)) > 15
+           or as_timestamp(now()) - as_timestamp(states.sensor.power_surplus.last_updated, 0) > 120)) }}
+  variables:
+    ts: '{{ as_timestamp(now()) }}'
+    weight: '{{ [[states(''input_number.battery_fast_weight'') | float(0), 0] | max, 100] | min / 100 }}'
+    ct_kw: '{{ states(''sensor.battery_ct_surplus'') | float(0) }}'
+    ct_at: '{{ state_attr(''sensor.battery_ct_surplus'', ''received_at'') | float(0) }}'
+    ct_command_kw: '{{ state_attr(''sensor.battery_ct_surplus'', ''battery_command_kw'') | float(0) }}'
+    smart_kw: '{{ states(''sensor.power_surplus'') | float(0) }}'
+    settle_seconds: '{{ states(''input_number.battery_response_settle_seconds'') | float(10) }}'
+    command_changed_at: '{{ as_timestamp(states.input_number.real_time_battery_power.last_changed, 0) }}'
+    settled: '{{ ct_at - command_changed_at >= settle_seconds }}'
+    fresh: |-
+      {{ is_number(states('sensor.battery_ct_surplus'))
+         and is_number(states('sensor.power_surplus'))
+         and 0 <= ts - ct_at <= 15
+         and 0 <= ts - as_timestamp(states.sensor.power_surplus.last_updated, 0) <= 120
+         and ct_at >= as_timestamp(states.input_number.battery_fast_weight.last_changed, 0) }}
+    previous: '{{ state_attr(''sensor.battery_fast_surplus'', ''reference'') or {} }}'
+    reference: |-
+      {% if trigger.id in ['startup', 'weight', 'settling_setting'] or weight <= 0 or not fresh or not settled %}
+        {{ {} }}
+      {% elif trigger.id == 'anchor' and is_number(trigger.event.data.get('base_power_kw'))
+              and is_number(trigger.event.data.get('smart_surplus_kw')) %}
+        {{ dict(ct_kw=ct_kw, command_changed_at=command_changed_at,
+                smart_kw=trigger.event.data.smart_surplus_kw | float,
+                base_power_kw=trigger.event.data.base_power_kw | float,
+                anchored_at=ts) }}
+      {% elif trigger.id == 'ct' and (previous | length == 0
+              or previous.get('command_changed_at') != command_changed_at) %}
+        {{ dict(ct_kw=ct_kw, command_changed_at=command_changed_at,
+                smart_kw=smart_kw, base_power_kw=ct_command_kw, anchored_at=ts) }}
+      {% else %}
+        {{ previous }}
+      {% endif %}
+    ready: '{{ weight > 0 and fresh and settled and reference | length > 0
+               and reference.get(''command_changed_at'') == command_changed_at }}'
+    load_change_kw: |-
+      {{ weight * (ct_kw - reference.ct_kw) if ready else 0 }}
+  sensor:
+  - name: Battery fast surplus
+    unique_id: battery_fast_surplus
+    default_entity_id: sensor.battery_fast_surplus
+    unit_of_measurement: kW
+    device_class: power
+    state_class: measurement
+    state: |-
+      {{ (reference.smart_kw + weight * (ct_kw - reference.ct_kw)) if ready
+         else (smart_kw if is_number(states('sensor.power_surplus')) else none) }}
+    attributes:
+      ready: '{{ ready }}'
+      reference: '{{ reference }}'
+      weighted_load_change_kw: '{{ load_change_kw }}'
+      base_power_kw: '{{ reference.base_power_kw if ready else 0 }}'
+      update_source: '{{ trigger.id }}'
+      received_at: '{{ ct_at }}'
+      settling: '{{ fresh and weight > 0 and not settled }}'
+      status: >-
+        {{ 'off' if weight <= 0 else ('active' if ready else
+           ('waiting_for_battery_response' if fresh and not settled else 'waiting_for_fresh_reference')) }}

@@ -5,12 +5,21 @@ import, and optionally switch an electric water heater when sufficient surplus i
 The controller uses a configurable power limit, proportional adjustment and a
 minimum target difference to reduce small control updates.
 
+Optional support for faster current-transformer (CT) measurements at the household
+grid connection helps the battery respond to changes in PV production and household 
+consumption between smart-meter updates. The smart meter remains the reference; 
+CT assistance uses changes in measured power and has an adjustable contribution, 
+including 0% to disable it. See [Optional fast CT assistance](#optional-fast-ct-assistance) 
+for setup and response timing.
+
 This implementation can be used as an alternative to the Indevolt built-in battery control, 
 e.g. when you have an older smartmeter (DSMR<=4) that only updates every 10 seconds and 
 you want to avoid the battery constantly switching between charging and discharging. 
-It can also be used to control a boiler or other load when surplus power is available, and
-has a switch to indicate availability of cheap energy and turns on full battery charging and boiler.
-This switch can potentially be controlled using dynamic pricing information (no rules provided yet).
+It can also control a boiler or other load when surplus power is available.
+The dashboard's **Force Cheap Energy** toggle can be enabled manually to request
+battery charging up to the configured power limit and enable the optional boiler.
+The same toggle can also be controlled by your own automation using electricity-price
+information, for example during low-price periods. Pricing automations are not included.
 
 This repository contains a working installation's YAML configuration. It is a
 reference configuration, **not an importable blueprint or a complete, portable
@@ -28,8 +37,8 @@ device IDs before enabling its automations.
 | [mqtt_with_smartmeter.yaml](mqtt_with_smartmeter.yaml) | Optional Domoticz MQTT PV sensors and smart-meter as replacement for the controller's grid-power inputs |
 | [examples/](examples/README.md) | Portable helper, meter and dashboard snippets with installation instructions |
 
-Note that MQTT was initially used for my grid power read by Domoticz, 
-the grid measurements from the P1 meter are now distributed to Domoticz and Home Assistant using ser2net.
+Note that MQTT was initially used to publish grid power from Domoticz, 
+the grid measurements from the P1 meter are now distributed using ser2net:
 
 - In Home Assistant the TCP port (e.g. socket://192.168.0.160:5555) from ser2net is used via the DSMR Smart Meter integration.
 - The socat command is used to give Domotics a virtual serial port (e.g. /dev/ttyUSB10).
@@ -67,9 +76,9 @@ the grid measurements from the P1 meter are now distributed to Domoticz and Home
    not the battery model or serial number. Select your device in the action
    editor and inspect the resulting YAML to obtain the correct ID.
 4. Merge [examples/helpers.yaml](examples/helpers.yaml) into your existing
-   configuration. It includes `input_boolean.boiler_block_battery`, which is
-   referenced by the controller but is **not defined in the root configuration
-   export**. Keep that helper off when you do not use boiler control.
+   configuration. These helpers are also defined in the root configuration;
+   install each definition only once. Keep `input_boolean.boiler_block_battery`
+   off when you do not use boiler control. CT assistance defaults to 0% (off).
 5. Configure exactly one `sensor.power_surplus`. Use the root template for
    separate import/export sensors in kW, or adapt one of the
    [meter examples](examples/README.md#meter-inputs). Do not install multiple
@@ -86,10 +95,12 @@ the grid measurements from the P1 meter are now distributed to Domoticz and Home
 8. Add **battery control** and **battery reset memory on static** from
    `automations.yaml` to your own automation list. Do not overwrite existing
    automations. Keep IDs unique and avoid installing a second copy.
-9. If using the boiler, also add **Boiler on**, **Boiler off** and
-   **Boiler Safety Block Turn Off**. Replace boiler device ID
+9. If using the boiler, also add **Boiler on**, **Boiler off**,
+   **Boiler Safety Block Turn Off** and **Boiler virtual state follows switch changes**.
+   Replace boiler device ID
    `ef9813aa9e883f924d40150519fe6d74`, or replace its action targets with your
-   explicit `switch.<your_boiler>` entity. Otherwise omit those three
+   explicit `switch.<your_boiler>` entity. Also replace the switch entity in the
+   virtual-state synchronization automation. Otherwise omit these four boiler
    automations and keep the block helper off.
 10. Check the configuration with Home Assistant's configuration check before
     restarting/reloading. Inspect the new sensors and helpers before enabling
@@ -141,8 +152,9 @@ load in this estimate.
 ## How battery control works
 
 The automation runs on changes to `sensor.power_surplus`, the power limit,
-damping percentage or minimum difference. It is event-driven, not a fixed-rate
-control loop. Meter update frequency therefore affects response speed.
+damping percentage, minimum difference or CT contribution. Optional fresh CT
+updates also trigger the fast correction described below. It is event-driven,
+not a fixed-rate control loop. The following steps describe the smart-meter path.
 
 1. In virtual `static` state, use grid surplus directly and treat remembered
    battery power as zero. The separate reset automation also clears the helper
@@ -155,14 +167,14 @@ control loop. Meter update frequency therefore affects response speed.
 3. Smooth the request:
 
    ```text
-   new_power = current + (target - current) * damping_percent / 100
-   new_power = clamp(new_power, -power_limit_kW, +power_limit_kW)
+      new_power = current + (target - current) * damping_percent / 100
+      new_power = clamp(new_power, -power_limit_kW, +power_limit_kW)
    ```
-
 4. For charging/discharging, issue a command only when the absolute difference
-   between **target and current** exceeds the minimum difference. Charging also
-   requires `boiler_block_battery` to be off; this block does not suppress the
-   discharge or standby branches.
+   between **target and current** exceeds the minimum difference. While
+   `boiler_block_battery` is on, both smart-meter and CT updates may
+   reduce existing positive charging power, but may not increase it or start
+   charging. The block does not suppress discharge or standby.
 5. When the smoothed value is within ±0.05 kW and `current != 0`, clear the
    helper and request standby. The numeric action is rounded to watts.
 
@@ -175,10 +187,71 @@ The virtual-state sensor marks charging above 99% SOC, discharging at or below
 10%, and standby as `static`. These thresholds and the action target SOCs
 (100% / 10%) are separate literals; adapt them together if needed.
 
+## Optional fast CT assistance
+
+The smart meter (`sensor.power_surplus`) remains the billing reference. CT
+assistance uses **changes**, so a constant CT calibration offset cancels out.
+It requires a CT meter at the whole-house grid connection, including the battery.
+
+Copy the labelled `template battery_fast:` section from `configuration.yaml`
+only if you use CT assistance. Its MQTT trigger requires a configured MQTT
+integration; the optional PV MQTT include is not required for this trigger.
+Adapt its topic (default `domoticz/in`) and signal name (default `CT:power_median` 
+which relates to the median power over the last second from 
+[LV-Sensors](https://SmartStateTechnology.nl/lv-sensors/) to your source.
+The expected JSON payload is:
+
+```json
+  {"name": "CT:power_median", "svalue": "24.8;108.0;-206.9"}
+```
+
+Exactly three phase powers in watts are expected: positive import, negative
+export. This example gives `sensor.battery_ct_surplus = 0.0741 kW`.
+Messages use reception time because the payload has no measurement timestamp.
+Both one-second and five-second updates fit the 15-second CT timeout. The
+smart-meter freshness check uses a 120-second `last_updated` limit; it is not
+an independent heartbeat check for unchanged meter values.
+
+Set `battery_fast_weight` above 0 to enable assistance. Between commands, a
+settled reference supplies:
+
+```text
+  ct_change_kW   = ct_surplus_now - ct_surplus_at_reference
+  fast_target_kW = reference_command_kW + damping_fraction * weight_fraction * ct_change_kW
+```
+
+Normal power/SOC limits and the minimum difference still apply. The fast path
+does not apply the full slow-meter error each second and does not add the
+requested battery power to the CT change as if the battery had already obeyed.
+After every changed battery command it pauses CT correction for
+`battery_response_settle_seconds` (default 10 s), then takes a fresh CT reference.
+The next CT changes can correct that reference. A new command restarts the wait.
+The slow smart-meter controller continues during this period; it handles changes
+that occur while CT assistance is waiting. This is a conservative settling-time
+approximation, not a measured confirmation of battery response. If actual response
+is slower than the selected time, the residual response can still affect CT control.
+
+Useful diagnostics on `sensor.battery_fast_surplus` are `ready`, `settling`,
+`status`, `weighted_load_change_kw`, `base_power_kw` and `reference`. Status is
+`off`, `active`, `waiting_for_battery_response` or `waiting_for_fresh_reference`.
+The sensor's displayed value is a weighted **grid surplus estimate**, not the
+battery target; the automation uses its attributes for the fast command.
+Stale/invalid CT data disables fast corrections without disabling slow control.
+For battery-only use without MQTT, omit the fast template section and remove
+its optional sensor rows from the dashboard; keep the CT contribution at 0%.
+
+After installing the helpers and templates, reload Input numbers, Input booleans,
+Template entities and Automations, or restart Home Assistant. Defaults are
+starting points; tune against measured battery and grid power, not just commands.
+The latest settling-time and boiler fixes pass local regression tests but still
+need field validation across charging, discharging and thermostat cycles.
+
 ## Settings
 
 | Helper (`input_number.` prefix) | Initial value | Meaning |
 | --- | --- | --- |
+| `battery_fast_weight` | 0% | Optional CT change contribution; 0 disables fast correction, range 0–100% |
+| `battery_response_settle_seconds` | 10 s | Wait after battery command before establishing a fresh CT reference; range 1–60 s |
 | `battery_power_limit` | 2400 W | Common cap for charging and discharging; range 100–3000 W |
 | `battery_damping_percent` | 30% | Fraction of the target error applied each update; range 1–100% |
 | `battery_min_power_difference` | 100 W | Minimum absolute target/current difference; range 0–1000 W |
@@ -196,7 +269,7 @@ The step helper does **not** affect automatic damping or the native helper's
 `script.battery_power_limit_decrease`: from 2400 W, a 50 W step gives 2450/2350 W,
 whereas a 200 W step gives 2600/2200 W. Scripts clamp the result to helper bounds.
 
-The four settings have explicit `initial:` values and return to those values
+The numeric tuning helpers have explicit `initial:` values and return to those values
 on Home Assistant startup. Edit `initial:` for a permanent startup change, or
 remove it to use restored state and initialize the helper deliberately before
 running the controller. See [input number state restoration](https://www.home-assistant.io/integrations/input_number/#restore-state).
@@ -210,8 +283,17 @@ firmware. Select a limit supported by your installation.
 - Boiler on: `battery_surplus > 1.8 kW` for 10 seconds, or Force Cheap Energy
   changing from off to on. Requires the block helper off and either sufficient
   surplus or Force Cheap Energy on.
-- The on sequence sets the block helper, requests the plug on, waits 30 seconds,
-  then clears the block.
+- `input_boolean.boiler_requested_on` remembers the requested relay state.
+  Only a new off-to-on **request** starts the 30-second battery block. Repeated
+  on requests still call `switch.turn_on`, even with stale plug status, without
+  restarting the block. A handled switch-action error does not skip block cleanup.
+- Boiler off clears the virtual request before calling the switch. Any additional
+  scheduled off automation you add must also clear `boiler_requested_on`.
+- Reported `off`/`on` transitions synchronize the virtual state for manual use.
+  Unchanged, `unknown` and `unavailable` reports do not overwrite it. It is restored
+  across HA restarts; on first installation an uninitialized request is treated
+  as off. This helper records intent, not confirmation that the hardware obeyed.
+  A physically frozen plug may still need a manual reset.
 - Boiler off: a deficit below -1.1 kW for 15 seconds, or Force Cheap Energy
   turning off. Both paths still require the deficit condition and the force
   helper off. Turning force off alone does not necessarily turn the boiler off.
@@ -225,10 +307,11 @@ A numeric-state trigger is a threshold-crossing event, not a repeated command
 while surplus stays high. Use automation traces when investigating a missed
 switch action.
 
-Force Cheap Energy is a manual/external flag, not a tariff scheduler. In the
-current battery automation it is read at the next listed trigger; changing it
-alone is not a battery-control trigger. It does directly trigger the boiler
-on/off automations when those are installed.
+**Force Cheap Energy** (`input_boolean.force_cheap_energy`) can be switched on
+and off manually from the dashboard, or by a custom automation based on electricity
+prices, no such pricing automation is included yet. In the current battery automation the
+flag is read at the next listed trigger; changing it alone is not a battery-control
+trigger. It does directly trigger the boiler on/off automations when those are installed.
 
 ## Current limitations and troubleshooting
 
@@ -238,8 +321,9 @@ on/off automations when those are installed.
 - The remembered power helper is updated **before** the battery action. A failed
   action can leave memory different from actual power. Check action errors and
   compare the helper against measured AC input/output power.
-- SOC, mode, Force Cheap Energy and boiler-block changes are not direct triggers
-  for `battery control`; a later meter/settings update normally applies them.
+- Changes to SOC, battery mode/state or `boiler_block_battery` do not trigger
+  `battery control`. Changing Force Cheap Energy also does not directly trigger 
+  battery control, the flag is read at next trigger moment.
 - `mode: single` ignores a new trigger while a run is still executing; it does
   not queue every meter update. See [automation modes](https://www.home-assistant.io/docs/automation/modes/).
 - An automation's top-level on/off state is visible in the automation list or
@@ -252,6 +336,18 @@ on/off automations when those are installed.
 Use Home Assistant's configuration check and automation traces for deployment
 validation. Parsing YAML outside Home Assistant cannot verify device IDs,
 entity availability, integration action schemas or physical battery behavior.
+
+## Local regression tests
+
+```sh
+python3 -m pip install -r tests/requirements.txt
+python3 -m unittest discover -s tests -v
+```
+
+Tests evaluate the YAML templates and action sequences with simulated states:
+CT steps, delayed battery response, timeouts, boiler blocking, frozen plug status
+and communication errors. They do not replace Home Assistant configuration
+validation or tests on the real integration/device.
 
 ## Credits and licensing:
 

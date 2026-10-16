@@ -1,5 +1,21 @@
 # Merge these mappings into configuration.yaml; do not duplicate helpers.
 input_number:
+  battery_response_settle_seconds:
+    name: "Battery response settling time"
+    min: 1
+    max: 60
+    step: 1
+    unit_of_measurement: "s"
+    mode: box
+    initial: 10
+  battery_fast_weight:
+    name: "Battery fast CT contribution"
+    min: 0
+    max: 100
+    step: 5
+    initial: 0
+    unit_of_measurement: "%"
+    mode: slider
   battery_damping_percent:
     name: "Battery control damping"
     min: 1
@@ -40,6 +56,11 @@ input_number:
     unit_of_measurement: "kW"
 
 input_boolean:
+  # Virtual plug state: last requested relay state, NOT whether the thermostat
+  # is heating. No initial value: preserve the request across HA restarts.
+  boiler_requested_on:
+    name: "Boiler requested on"
+    icon: mdi:power-plug
   force_cheap_energy:
     name: "Force Cheap Energy"
     icon: mdi:flash

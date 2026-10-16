@@ -4,6 +4,9 @@ title: Battery EMS controls
 show_header_toggle: false
 entities:
   - entity: input_number.battery_power_limit
+  - entity: input_number.battery_fast_weight
+    name: CT contribution (0% = off)
+  - entity: input_number.battery_response_settle_seconds
   - entity: input_number.battery_damping_percent
   - entity: input_number.battery_min_power_difference
   - entity: input_number.battery_power_limit_step
@@ -17,3 +20,12 @@ entities:
   - entity: sensor.battery_surplus
   - entity: input_number.real_time_battery_power
     name: Last requested power (not measured)
+  - type: simple-entity
+    entity: input_boolean.boiler_requested_on
+    name: Requested boiler plug state (not heating)
+  - entity: sensor.battery_ct_surplus
+  - entity: sensor.battery_fast_surplus
+  - type: attribute
+    entity: sensor.battery_fast_surplus
+    attribute: status
+    name: CT control status

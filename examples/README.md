@@ -8,8 +8,10 @@ blueprints. Replace placeholder meter entities and choose only one meter example
 Merge [helpers.yaml](helpers.yaml) into the existing `input_number:` and
 `input_boolean:` mappings in `configuration.yaml`, adding entries rather than
 duplicating keys. Do not create duplicate UI helpers with the same desired names.
-This includes the missing boiler block helper; keep it off for battery-only use.
-The four tuning helpers start at the supplied `initial` values on each restart.
+All helpers are also present in the root configuration. Keep the boiler block
+helper off for battery-only use. Numeric tuning helpers start at their supplied
+`initial` values on each restart. `boiler_requested_on` preserves the last requested
+relay state, which is independent of whether the boiler thermostat is heating.
 
 ## Meter inputs
 
@@ -69,3 +71,13 @@ action: script.battery_power_limit_increase
 These actions modify settings; enabling the controller can then cause battery
 commands on the resulting settings updates. Check the current power limit and
 entity mapping before enabling the automation.
+
+## Optional CT input
+
+The root configuration's `template battery_fast:` section accepts three-phase
+`CT:power_median` JSON messages from `domoticz/in`. See the root README's
+[fast CT instructions](../README.md#optional-fast-ct-assistance) for payload,
+units, timeouts and settling behavior. Keep `battery_fast_weight` at 0 without
+this source. The controls card includes the CT contribution, settling-time
+setting, diagnostics and a read-only virtual boiler request. Remove the CT
+sensor rows when you omit the optional templates.

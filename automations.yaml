@@ -24,22 +24,34 @@
       entity_id: input_boolean.force_cheap_energy
       state: 'on'
   actions:
+  - variables:
+      new_on_request: "{{ not is_state('input_boolean.boiler_requested_on', 'on') }}"
+  # Remember intent independently of the plug: its status/power can freeze.
   - action: input_boolean.turn_on
     target:
-      entity_id: input_boolean.boiler_block_battery
+      entity_id: input_boolean.boiler_requested_on
+  - if:
+    - condition: template
+      value_template: '{{ new_on_request }}'
+    then:
+    - action: input_boolean.turn_on
+      target:
+        entity_id: input_boolean.boiler_block_battery
+  # Always reissue turn_on, even if the physical plug still reports 'on'.
+  # A communication failure must not prevent releasing our battery block.
   - action: switch.turn_on
+    continue_on_error: true
     target:
       device_id: ef9813aa9e883f924d40150519fe6d74
-  - delay:
-      hours: 0
-      minutes: 0
-      seconds: 30
-      milliseconds: 0
-  - action: input_boolean.turn_off
-    target:
-      entity_id: input_boolean.boiler_block_battery
-    enabled: true
-    data: {}
+  - if:
+    - condition: template
+      value_template: '{{ new_on_request }}'
+    then:
+    - delay:
+        seconds: 30
+    - action: input_boolean.turn_off
+      target:
+        entity_id: input_boolean.boiler_block_battery
   mode: single
 - id: '1743148921956'
   alias: Boiler off
@@ -70,14 +82,17 @@
   - condition: template
     value_template: '{{ states(''sensor.battery_surplus'') | float(0) < -1.1 }}'
   actions:
+  - action: input_boolean.turn_off
+    target:
+      entity_id: input_boolean.boiler_requested_on
   - action: switch.turn_off
     target:
       device_id: ef9813aa9e883f924d40150519fe6d74
   mode: single
 - id: '1787741065937'
   alias: battery control
-  description: Controls charging, discharging and standby with configurable damping and
-    minimum target difference, supports Force Cheap Energy
+  description: Smart-meter battery control with optional weighted CT load-change corrections; zero weight preserves
+    smart-meter-only operation.
   triggers:
   - trigger: state
     entity_id:
@@ -85,17 +100,40 @@
     - input_number.battery_power_limit
     - input_number.battery_damping_percent
     - input_number.battery_min_power_difference
-  conditions: []
+    - input_number.battery_fast_weight
+    id: smart_or_settings
+  - trigger: state
+    entity_id: sensor.battery_fast_surplus
+    id: fast
+  conditions:
+  - condition: template
+    value_template: |-
+      {{ trigger is not defined or trigger.id != 'fast' or
+         ((states('input_number.battery_fast_weight') | float(0)) > 0
+          and trigger.to_state is not none
+          and trigger.to_state.attributes.get('ready', false)
+          and trigger.to_state.attributes.get('update_source') == 'ct'
+          and 0 <= as_timestamp(now()) - (trigger.to_state.attributes.get('received_at', 0) | float(0)) <= 15
+          and (trigger.to_state.attributes.get('received_at', 0) | float(0))
+              - as_timestamp(states.input_number.real_time_battery_power.last_changed, 0)
+              >= (states('input_number.battery_response_settle_seconds') | float(10))
+          and not is_state('input_boolean.force_cheap_energy', 'on')) }}
   actions:
   - variables:
-      damping: |-
-        {{ (states('input_number.battery_damping_percent') | float(30)) / 100 }}
-      min_difference_kw: |-
-        {{ (states('input_number.battery_min_power_difference') | float(100)) / 1000 }}
+      fast_update: '{{ trigger is defined and trigger.id == ''fast'' }}'
+      smart_surplus_kw: '{{ states(''sensor.power_surplus'') | float(0) }}'
+      damping: '{{ (states(''input_number.battery_damping_percent'') | float(30)) / 100 }}'
+      min_difference_kw: '{{ (states(''input_number.battery_min_power_difference'') | float(100)) / 1000 }}'
       is_force_cheap: '{{ is_state(''input_boolean.force_cheap_energy'', ''on'') }}'
       battery_state: '{{ states(''sensor.battery_virtual_state'') }}'
       battery_surplus: |
-        {% if battery_state in ['static'] %}
+        {% if fast_update %}
+          {# Use CT changes only while the battery command has settled. The
+             reference is renewed after every command, so delayed battery
+             response is not counted as a household/PV change. #}
+          {{ (trigger.to_state.attributes.base_power_kw | float(0))
+             + damping * (trigger.to_state.attributes.weighted_load_change_kw | float(0)) }}
+        {% elif battery_state in ['static'] %}
           {{ states('sensor.power_surplus') | float(0) }}
         {% else %}
           {{ states('sensor.battery_surplus') | float(0) }}
@@ -118,15 +156,17 @@
           0.0
         {% endif %}
       new_power_kw: |
-        {% set val = current + (target - current) * damping %}
-        {{ [ [ val, ((states('input_number.battery_power_limit') | float(2400)) / 1000) ] | min, -((states('input_number.battery_power_limit') | float(2400)) / 1000) ] | max }}
+        {% set val = target if fast_update else current + (target - current) * damping %}
+        {{ [[val, (states('input_number.battery_power_limit') | float(2400)) / 1000] | min,
+            -(states('input_number.battery_power_limit') | float(2400)) / 1000] | max }}
   - choose:
     - conditions:
       - condition: template
         value_template: '{{ new_power_kw | float > 0.05 }}'
-      - condition: state
-        entity_id: input_boolean.boiler_block_battery
-        state: 'off'
+      - condition: template
+        value_template: >-
+          {{ is_state('input_boolean.boiler_block_battery', 'off')
+             or new_power_kw | float < current | float }}
       - condition: template
         value_template: '{{ (target - current) | abs > min_difference_kw }}'
       sequence:
@@ -170,6 +210,14 @@
       - action: button.press
         target:
           entity_id: button.indevolt_cms_sf2000_enable_standby_mode
+  - if:
+    - condition: template
+      value_template: '{{ not fast_update }}'
+    then:
+    - event: battery_fast_anchor
+      event_data:
+        smart_surplus_kw: '{{ smart_surplus_kw }}'
+        base_power_kw: '{{ states(''input_number.real_time_battery_power'') | float(0) }}'
   mode: single
 - id: '1789000000002'
   alias: battery reset memory on static
@@ -220,3 +268,24 @@
     target:
       entity_id: input_boolean.boiler_block_battery
   mode: single
+- id: '1789000000005'
+  alias: Boiler virtual state follows switch changes
+  description: Track reported on/off transitions for manual operation; ignore unchanged,
+    unknown or unavailable plug status. Power is not used because the thermostat can stop heating.
+  triggers:
+  - trigger: state
+    entity_id: switch.advanced_energy_monitoring_smartplug_for_boiler
+    from: 'off'
+    to: 'on'
+    id: 'on'
+  - trigger: state
+    entity_id: switch.advanced_energy_monitoring_smartplug_for_boiler
+    from: 'on'
+    to: 'off'
+    id: 'off'
+  conditions: []
+  actions:
+  - action: "{{ 'input_boolean.turn_on' if trigger.id == 'on' else 'input_boolean.turn_off' }}"
+    target:
+      entity_id: input_boolean.boiler_requested_on
+  mode: queued
