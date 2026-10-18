@@ -151,10 +151,24 @@ load in this estimate.
 
 ## How battery control works
 
+The default surplus sensor waits until both DSMR import and export states have
+been unchanged for 250 ms before calculating their difference. This combines
+closely spaced updates and avoids publishing intermediate combinations of old
+and new values. A source that stays at zero does not need to change. This is a
+settling window, not a guarantee that both states belong to the same telegram;
+updates more than 250 ms apart can still produce an intermediate value. The
+separate import/export example uses the same approach. CT updates are unaffected.
+Reload template entities after changing this configuration.
+
+
 The automation runs on changes to `sensor.power_surplus`, the power limit,
 damping percentage, minimum difference or CT contribution. Optional fresh CT
 updates also trigger the fast correction described below. It is event-driven,
 not a fixed-rate control loop. The following steps describe the smart-meter path.
+
+The smart-meter path calculates available battery power directly from the current
+grid surplus and the remembered battery command in the same run. It does not
+wait for the derived `sensor.battery_surplus`, which can update later.
 
 1. In virtual `static` state, use grid surplus directly and treat remembered
    battery power as zero. The separate reset automation also clears the helper

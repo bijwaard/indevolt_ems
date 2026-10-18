@@ -126,6 +126,12 @@
       min_difference_kw: '{{ (states(''input_number.battery_min_power_difference'') | float(100)) / 1000 }}'
       is_force_cheap: '{{ is_state(''input_boolean.force_cheap_energy'', ''on'') }}'
       battery_state: '{{ states(''sensor.battery_virtual_state'') }}'
+      current: |
+        {% if battery_state in ['static'] %}
+          0.0
+        {% else %}
+          {{ states('input_number.real_time_battery_power') | float(0) }}
+        {% endif %}
       battery_surplus: |
         {% if fast_update %}
           {# Use CT changes only while the battery command has settled. The
@@ -133,16 +139,10 @@
              response is not counted as a household/PV change. #}
           {{ (trigger.to_state.attributes.base_power_kw | float(0))
              + damping * (trigger.to_state.attributes.weighted_load_change_kw | float(0)) }}
-        {% elif battery_state in ['static'] %}
-          {{ states('sensor.power_surplus') | float(0) }}
         {% else %}
-          {{ states('sensor.battery_surplus') | float(0) }}
-        {% endif %}
-      current: |
-        {% if battery_state in ['static'] %}
-          0.0
-        {% else %}
-          {{ states('input_number.real_time_battery_power') | float(0) }}
+          {# Compute from this run's inputs; the derived sensor may still
+             contain the preceding meter value when this automation starts. #}
+          {{ smart_surplus_kw + current }}
         {% endif %}
       soc: '{{ states(''sensor.indevolt_cms_sf2000_battery_soc'') | float(0) }}'
       target: |

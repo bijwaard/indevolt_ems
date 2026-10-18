@@ -1,16 +1,40 @@
 # Merge into configuration.yaml; replace the placeholder entities.
 # Alternative to the root power_surplus template, not an additional sensor.
 template:
-  - sensor:
-      - name: Power Surplus
-        unique_id: power_surplus
-        default_entity_id: sensor.power_surplus
-        unit_of_measurement: kW
-        device_class: power
-        state_class: measurement
-        availability: >-
-          {{ is_number(states('sensor.your_grid_export_power_w'))
-             and is_number(states('sensor.your_grid_import_power_w')) }}
-        state: >-
-          {{ ((states('sensor.your_grid_export_power_w') | float(0))
-              - (states('sensor.your_grid_import_power_w') | float(0))) / 1000 }}
+  - triggers:
+    - trigger: state
+      entity_id:
+      - sensor.your_grid_export_power_w
+      - sensor.your_grid_import_power_w
+      to: null
+      for:
+        milliseconds: 250
+    - trigger: homeassistant
+      event: start
+      id: initialize
+    - trigger: event
+      event_type: event_template_reloaded
+      id: initialize
+    # Each source has its own timer; only publish after BOTH have settled.
+    # An unchanged source (often zero) does not need to emit another update.
+    conditions:
+    - condition: template
+      value_template: >-
+        {{ trigger.id == 'initialize' or
+           not is_number(states('sensor.your_grid_export_power_w')) or
+           not is_number(states('sensor.your_grid_import_power_w')) or
+            (as_timestamp(now()) - as_timestamp(states.sensor.your_grid_export_power_w.last_changed) >= 0.25
+             and as_timestamp(now()) - as_timestamp(states.sensor.your_grid_import_power_w.last_changed) >= 0.25) }}
+    sensor:
+    - name: Power Surplus
+      unique_id: power_surplus
+      default_entity_id: sensor.power_surplus
+      unit_of_measurement: kW
+      device_class: power
+      state_class: measurement
+      availability: >-
+        {{ is_number(states('sensor.your_grid_export_power_w'))
+           and is_number(states('sensor.your_grid_import_power_w')) }}
+      state: >-
+        {{ ((states('sensor.your_grid_export_power_w') | float(0))
+            - (states('sensor.your_grid_import_power_w') | float(0))) / 1000 }}

@@ -133,17 +133,41 @@ input_boolean:
     icon: mdi:flash
 
 template:
-# calculate the surplus from actual production/delivery - actual usage
- - sensor:
+# Combine separate DSMR import/export state changes before calculating surplus.
+ - triggers:
+   - trigger: state
+     entity_id:
+     - sensor.electricity_meter_power_production
+     - sensor.electricity_meter_power_consumption
+     to: null
+     for:
+       milliseconds: 250
+   - trigger: homeassistant
+     event: start
+     id: initialize
+   - trigger: event
+     event_type: event_template_reloaded
+     id: initialize
+   # Each source has its own timer; only publish after BOTH have settled.
+   # An unchanged source (often zero) does not need to emit another update.
+   conditions:
+   - condition: template
+     value_template: >-
+       {{ trigger.id == 'initialize' or
+           not is_number(states('sensor.electricity_meter_power_production')) or
+           not is_number(states('sensor.electricity_meter_power_consumption')) or
+           (as_timestamp(now()) - as_timestamp(states.sensor.electricity_meter_power_production.last_changed) >= 0.25
+            and as_timestamp(now()) - as_timestamp(states.sensor.electricity_meter_power_consumption.last_changed) >= 0.25) }}
+   sensor:
    - unique_id: power_surplus
      unit_of_measurement: "kW"
      default_entity_id: sensor.power_surplus
      name: Power Surplus
-     availability: >
-       {{ states('sensor.electricity_meter_power_production') not in ['unknown', 'unavailable'] and states('sensor.electricity_meter_power_consumption') not in ['unknown', 'unavailable'] }}
-       #{{ states('sensor.actual_production') not in ['unknown', 'unavailable'] and states('sensor.actual_usage') not in ['unknown', 'unavailable'] }}
-     #state: '{{ states(''sensor.actual_production'') | float - states(''sensor.actual_usage'') | float }}'
-     state: '{{ states(''sensor.electricity_meter_power_production'') | float - states(''sensor.electricity_meter_power_consumption'') | float }}'
+     availability: >-
+       {{ is_number(states('sensor.electricity_meter_power_production')) and is_number(states('sensor.electricity_meter_power_consumption')) }}
+     state: >-
+       {{ states('sensor.electricity_meter_power_production') | float(0) - states('sensor.electricity_meter_power_consumption') | float(0) }}
+ - sensor:
    - name: "Battery Virtual State"
      unique_id: battery_virtual_state
      device_class: enum
