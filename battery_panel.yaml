@@ -57,6 +57,18 @@ views:
             features:
               - type: toggle
             features_position: inline
+          - type: tile
+            entity: input_number.boiler_surplus_on_threshold
+            name: Boiler aan vanaf surplus
+            features:
+              - type: numeric-input
+            features_position: inline
+          - type: tile
+            entity: input_number.boiler_surplus_off_threshold
+            name: Boiler uit onder surplus
+            features:
+              - type: numeric-input
+            features_position: inline
         column_span: 1
       - type: grid
         cards:

@@ -18,8 +18,9 @@ you want to avoid the battery constantly switching between charging and discharg
 It can also control a boiler or other load when surplus power is available.
 The dashboard's **Force Cheap Energy** toggle can be enabled manually to request
 battery charging up to the configured power limit and enable the optional boiler.
-The same toggle can also be controlled by your own automation using electricity-price
-information, for example during low-price periods. Pricing automations are not included.
+An optional dynamic-tariff scheduler is included: it can select low-price hours for
+battery charging and run the boiler in the cheapest eligible hours when electricity
+is below its gas break-even price. It uses the Home Assistant EnergyZero integration.
 
 This repository contains a working installation's YAML configuration. It is a
 reference configuration, **not an importable blueprint or a complete, portable
@@ -31,7 +32,7 @@ device IDs before enabling its automations.
 | File | Purpose |
 | --- | --- |
 | [configuration.yaml](configuration.yaml) | Helpers, template sensors, power-limit scripts and installation-specific configuration |
-| [automations.yaml](automations.yaml) | Battery control, helper reset and optional boiler automations |
+| [automations.yaml](automations.yaml) | Battery control, dynamic-tariff schedule, helper reset and optional boiler automations |
 | [battery_panel.yaml](battery_panel.yaml) | Full dashboard definition with monitoring and controls |
 | [mqtt_without_smartmeter.yaml](mqtt_without_smartmeter.yaml) | Optional Domoticz MQTT PV sensors; not a replacement for the controller's grid-power inputs |
 | [mqtt_with_smartmeter.yaml](mqtt_with_smartmeter.yaml) | Optional Domoticz MQTT PV sensors and smart-meter as replacement for the controller's grid-power inputs |
@@ -52,6 +53,9 @@ the grid measurements from the P1 meter are now distributed using ser2net:
   The integration itself is not included here. Check its action fields in
   **Developer Tools > Actions**; this configuration uses `device_id`,
   `target_soc` and `power` in watts.
+- For dynamic tariffs, the EnergyZero integration configured in Home Assistant.
+  Its `energyzero.get_energy_prices` action requires the EnergyZero config-entry
+  ID from this specific Home Assistant instance.
 - Current grid import/export power, either as two non-negative sensors or as
   one signed sensor. Energy totals in kWh cannot substitute for power readings.
 - For boiler control: a controllable power plug and, preferably, a power sensor to
@@ -120,6 +124,65 @@ includes for `scripts.yaml`, `scenes.yaml` and `themes`, which are not provided.
 Keep your own `default_config:` and existing integration settings. MQTT is optional;
 the supplied MQTT file alone does not provide the grid meter entities expected
 by `sensor.power_surplus`.
+
+## Installation-specific IDs
+
+The YAML contains IDs copied from one working Home Assistant installation. They
+are registry IDs, not device model numbers or serial numbers, and they must match
+the integration entries in the Home Assistant instance where these automations run.
+
+- **Indevolt device ID:** `c9489c0a5a20c9227366b0680f81b482` appears in the
+  `indevolt.charge` and `indevolt.discharge` actions. In **Developer Tools >
+  Actions**, select the Indevolt action and your battery; switch to YAML mode and
+  copy the generated `device_id`.
+- **EnergyZero config-entry ID:** the dynamic-tariff automation calls
+  `energyzero.get_energy_prices` twice, once for today and once for tomorrow.
+  In **Developer Tools > Actions**, choose **EnergyZero: Get energy prices**,
+  select the EnergyZero config entry, then inspect the generated YAML. Replace
+  the `config_entry` value in **both** calls in `automations.yaml`. This ID is
+  specific to the Home Assistant installation; the action requires it.
+- **Boiler device and entity IDs:** replace the boiler plug's `device_id` or
+  action target with your own switch. Also replace the plug `entity_id` used by
+  **Boiler virtual state follows switch changes**.
+- **Entity IDs:** replace Indevolt sensor/button names and meter entities with
+  the actual IDs shown under **Developer Tools > States**. A `unique_id` is
+  different: keep it stable for an existing template entity, and make it unique
+  if you install another copy.
+- **Automation IDs:** keep IDs unique within Home Assistant. When merging these
+  automations into an existing setup, change any ID that is already in use.
+
+Do not copy an ID from another Home Assistant instance unless the integration
+entry is the same one in the running instance. Home Assistant's EnergyZero action
+requires the selected config entry: [Get energy prices](https://www.home-assistant.io/actions/energyzero.get_energy_prices/).
+
+## Dynamic tariffs
+
+The schedule is disabled until `input_boolean.dynamic_tariffs_enabled` is turned
+on. It runs at Home Assistant startup and hourly, fetches today's and tomorrow's
+hourly market prices, and updates `price_schedule_boiler` and
+`price_schedule_battery`. Add the **Dynamic tariff schedule for boiler and
+battery** automation, the tariff helpers, the break-even template sensor and the
+three tariff booleans from the root YAML if you are merging only selected parts
+of this repository. Do not add duplicate helper or sensor definitions.
+
+- **Boiler:** adds the purchase fee and energy tax to market prices, compares the
+  result with the gas break-even price, then selects up to
+  `input_number.cheap_boiler_hours` of the eligible cheapest hours for today.
+  The break-even sensor uses gas price, gas and electric heating efficiencies,
+  and 9.769 kWh/m³ gas heat content.
+- **Battery:** schedules the required charging hours in the cheapest available
+  slots overnight (21:00–07:00) and in the daytime top-up window (13:00–16:00),
+  subject to `cheap_battery_hours`, battery SOC, usable capacity, efficiency and
+  power limit. When its schedule boolean is on, the battery controller treats it
+  as a charge request up to the configured limit.
+- Tune the gas price, purchase fee and energy tax to your contract, and set the
+  battery capacity and efficiencies to your equipment. These values change which
+  hours are selected.
+
+The dashboard does not currently expose every tariff helper. You can edit them
+under **Settings > Devices & services > Helpers**, or add tiles/cards for
+`dynamic_tariffs_enabled`, the schedule booleans and the numeric helpers to a
+dashboard.
 
 ## Sign conventions and units
 
@@ -283,10 +346,16 @@ The step helper does **not** affect automatic damping or the native helper's
 `script.battery_power_limit_decrease`: from 2400 W, a 50 W step gives 2450/2350 W,
 whereas a 200 W step gives 2600/2200 W. Scripts clamp the result to helper bounds.
 
-The numeric tuning helpers have explicit `initial:` values and return to those values
-on Home Assistant startup. Edit `initial:` for a permanent startup change, or
-remove it to use restored state and initialize the helper deliberately before
-running the controller. See [input number state restoration](https://www.home-assistant.io/integrations/input_number/#restore-state).
+An active `initial:` line sets an input number to that value whenever Home
+Assistant starts, so a value changed in the UI is reset at the next restart.
+For the tariff helpers, the example defaults are comments such as
+`# initial: 1.869`; while the `#` is present, Home Assistant ignores that
+line and restores the helper's previously saved value. Remove the `#` to make
+`initial:` active and reset the helper to that value on each startup. If you
+remove `initial:` entirely, Home Assistant restores the last saved state (or
+uses its default for a helper with no saved state). The root file also has some
+battery helpers with active `initial:` lines; those reset on startup as written.
+See [input number state restoration](https://www.home-assistant.io/integrations/input_number/#restore-state).
 
 Charging at 3000 W has been observed on the author's installation. This does
 not establish 3000 W discharge support or compatibility with every battery or
@@ -294,9 +363,9 @@ firmware. Select a limit supported by your installation.
 
 ## Optional boiler and cheap-energy control
 
-- Boiler on: `battery_surplus > 1.8 kW` for 10 seconds, or Force Cheap Energy
-  changing from off to on. Requires the block helper off and either sufficient
-  surplus or Force Cheap Energy on.
+- Boiler on: `battery_surplus > boiler_surplus_on_threshold` for 10 seconds,
+  Force Cheap Energy turning on, or the dynamic price schedule turning on.
+  Requires the block helper off and at least one of those requests.
 - `input_boolean.boiler_requested_on` remembers the requested relay state.
   Only a new off-to-on **request** starts the 30-second battery block. Repeated
   on requests still call `switch.turn_on`, even with stale plug status, without
@@ -308,9 +377,10 @@ firmware. Select a limit supported by your installation.
   across HA restarts; on first installation an uninitialized request is treated
   as off. This helper records intent, not confirmation that the hardware obeyed.
   A physically frozen plug may still need a manual reset.
-- Boiler off: a deficit below -1.1 kW for 15 seconds, or Force Cheap Energy
-  turning off. Both paths still require the deficit condition and the force
-  helper off. Turning force off alone does not necessarily turn the boiler off.
+- Boiler off: a deficit below `boiler_surplus_off_threshold` for 15 seconds,
+  Force Cheap Energy ending while that deficit exists, or the dynamic price
+  window ending when surplus is at or below the boiler-on threshold. The force
+  and price-schedule booleans must both be off before the boiler is switched off.
 - The block cleanup checks once per minute and at startup, plus after the block
   has been on for one minute. Its condition requires at least 45 seconds on.
   Its description still says 30 seconds; the actual YAML timings govern.
@@ -321,11 +391,12 @@ A numeric-state trigger is a threshold-crossing event, not a repeated command
 while surplus stays high. Use automation traces when investigating a missed
 switch action.
 
-**Force Cheap Energy** (`input_boolean.force_cheap_energy`) can be switched on
-and off manually from the dashboard, or by a custom automation based on electricity
-prices, no such pricing automation is included yet. In the current battery automation the
-flag is read at the next listed trigger; changing it alone is not a battery-control
-trigger. It does directly trigger the boiler on/off automations when those are installed.
+**Force Cheap Energy** (`input_boolean.force_cheap_energy`) remains a manual or
+user-automation override. Dynamic tariff scheduling is separate and is enabled with
+`input_boolean.dynamic_tariffs_enabled`. A change to Force Cheap Energy alone is
+read by battery control on its next trigger; the tariff battery schedule itself is
+a battery-control trigger. Both controls can request charging, but only the tariff
+scheduler automatically turns its schedule booleans on and off.
 
 ## Current limitations and troubleshooting
 
@@ -336,8 +407,8 @@ trigger. It does directly trigger the boiler on/off automations when those are i
   action can leave memory different from actual power. Check action errors and
   compare the helper against measured AC input/output power.
 - Changes to SOC, battery mode/state or `boiler_block_battery` do not trigger
-  `battery control`. Changing Force Cheap Energy also does not directly trigger 
-  battery control, the flag is read at next trigger moment.
+  `battery control`. Force Cheap Energy alone is read at the next battery-control
+  trigger; the dynamic battery schedule boolean does trigger it.
 - `mode: single` ignores a new trigger while a run is still executing; it does
   not queue every meter update. See [automation modes](https://www.home-assistant.io/docs/automation/modes/).
 - An automation's top-level on/off state is visible in the automation list or

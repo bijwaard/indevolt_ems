@@ -2,13 +2,18 @@
   alias: Boiler on
   description: ''
   triggers:
-  - trigger: numeric_state
-    entity_id: sensor.battery_surplus
-    above: 1.8
+  - trigger: template
+    value_template: >-
+      {{ states('sensor.battery_surplus') | float(0)
+         > states('input_number.boiler_surplus_on_threshold') | float(1.8) }}
     for:
       seconds: 10
   - trigger: state
     entity_id: input_boolean.force_cheap_energy
+    from: 'off'
+    to: 'on'
+  - trigger: state
+    entity_id: input_boolean.price_schedule_boiler
     from: 'off'
     to: 'on'
   conditions:
@@ -17,11 +22,15 @@
     state: 'off'
   - condition: or
     conditions:
-    - condition: numeric_state
-      entity_id: sensor.battery_surplus
-      above: 1.8
+    - condition: template
+      value_template: >-
+        {{ states('sensor.battery_surplus') | float(0)
+           > states('input_number.boiler_surplus_on_threshold') | float(1.8) }}
     - condition: state
       entity_id: input_boolean.force_cheap_energy
+      state: 'on'
+    - condition: state
+      entity_id: input_boolean.price_schedule_boiler
       state: 'on'
   actions:
   - variables:
@@ -58,30 +67,28 @@
   description: ''
   triggers:
   - trigger: template
-    value_template: '{{ states(''sensor.battery_surplus'') | float(0) < -1.1 }}'
+    value_template: >-
+      {{ states('sensor.battery_surplus') | float(0)
+         < states('input_number.boiler_surplus_off_threshold') | float(-1.1) }}
     for:
       seconds: 15
+    id: surplus_low
   - trigger: state
     entity_id: input_boolean.force_cheap_energy
     to: 'off'
-  - trigger: numeric_state
-    entity_id: sensor.battery_surplus
-    for:
-      seconds: 15
-    below: -1.1
-    enabled: false
-  - trigger: template
-    value_template: '"{{ states(''sensor.battery_surplus'') | float(0) < -1.1 }}"'
-    for:
-      seconds: 15
-    enabled: false
-  conditions:
-  - condition: state
-    entity_id: input_boolean.force_cheap_energy
-    state: 'off'
-  - condition: template
-    value_template: '{{ states(''sensor.battery_surplus'') | float(0) < -1.1 }}'
+    id: force_ended
+  conditions: []
   actions:
+  - condition: template
+    value_template: >-
+      {{ is_state('input_boolean.force_cheap_energy', 'off')
+         and is_state('input_boolean.price_schedule_boiler', 'off')
+         and ((trigger.id in ['surplus_low', 'force_ended']
+               and states('sensor.battery_surplus') | float(0)
+                   < states('input_number.boiler_surplus_off_threshold') | float(-1.1))
+              or (trigger.id == 'price_window_ended'
+                  and states('sensor.battery_surplus') | float(0)
+                      <= states('input_number.boiler_surplus_on_threshold') | float(1.8))) }}
   - action: input_boolean.turn_off
     target:
       entity_id: input_boolean.boiler_requested_on
@@ -101,6 +108,7 @@
     - input_number.battery_damping_percent
     - input_number.battery_min_power_difference
     - input_number.battery_fast_weight
+    - input_boolean.price_schedule_battery
     id: smart_or_settings
   - trigger: state
     entity_id: sensor.battery_fast_surplus
@@ -117,14 +125,16 @@
           and (trigger.to_state.attributes.get('received_at', 0) | float(0))
               - as_timestamp(states.input_number.real_time_battery_power.last_changed, 0)
               >= (states('input_number.battery_response_settle_seconds') | float(10))
-          and not is_state('input_boolean.force_cheap_energy', 'on')) }}
+          and not is_state('input_boolean.force_cheap_energy', 'on')
+          and not is_state('input_boolean.price_schedule_battery', 'on')) }}
   actions:
   - variables:
       fast_update: '{{ trigger is defined and trigger.id == ''fast'' }}'
       smart_surplus_kw: '{{ states(''sensor.power_surplus'') | float(0) }}'
       damping: '{{ (states(''input_number.battery_damping_percent'') | float(30)) / 100 }}'
       min_difference_kw: '{{ (states(''input_number.battery_min_power_difference'') | float(100)) / 1000 }}'
-      is_force_cheap: '{{ is_state(''input_boolean.force_cheap_energy'', ''on'') }}'
+      is_force_cheap: '{{ is_state(''input_boolean.force_cheap_energy'', ''on'') or
+        is_state(''input_boolean.price_schedule_battery'', ''on'') }}'
       battery_state: '{{ states(''sensor.battery_virtual_state'') }}'
       current: |
         {% if battery_state in ['static'] %}
@@ -289,3 +299,138 @@
     target:
       entity_id: input_boolean.boiler_requested_on
   mode: queued
+- id: '1793878623149'
+  alias: Dynamic tariff schedule for boiler and battery
+  description: Schedules the boiler in its cheapest eligible hours only when its estimated
+    all-in electricity price is below the gas break-even price. Battery charging targets
+    a full battery before the 07:00 morning peak, then reserves the 09:00-13:00 period
+    for PV and tops up in the cheapest required hours before 16:00.
+  triggers:
+  - trigger: time_pattern
+    minutes: '0'
+  - trigger: homeassistant
+    event: start
+  - trigger: state
+    entity_id: input_boolean.dynamic_tariffs_enabled
+  conditions: []
+  actions:
+  - if:
+    - condition: state
+      entity_id: input_boolean.dynamic_tariffs_enabled
+      state: 'on'
+    then:
+    - action: energyzero.get_energy_prices
+      continue_on_error: true
+      data:
+        incl_vat: true
+        price_type: market
+        interval: hour
+        config_entry: 01M6NPR1AQVTQJ3RA1Q3N66B3C
+        start: '{{ now().date() }}'
+        end: '{{ now().date() }}'
+      response_variable: energy_prices
+    - action: energyzero.get_energy_prices
+      continue_on_error: true
+      data:
+        incl_vat: true
+        price_type: market
+        interval: hour
+        config_entry: 01M6NPR1AQVTQJ3RA1Q3N66B3C
+        start: '{{ now().date() + timedelta(days=1) }}'
+        end: '{{ now().date() + timedelta(days=1) }}'
+      response_variable: energy_prices_tomorrow
+  - variables:
+      price_rows: '{{ (energy_prices | default({})).get(''prices'', []) + (energy_prices_tomorrow
+        | default({})).get(''prices'', []) }}'
+      current_slot_ts: '{{ as_timestamp(now().replace(minute=0, second=0, microsecond=0))
+        | int }}'
+      boiler_rows: "{% set ns = namespace(rows=[]) %} {% for row in price_rows %}\n\
+        \  {% set local_start = as_local(as_datetime(row.timestamp)) %}\n  {% set\
+        \ all_in = row.price | float\n     + states('input_number.boiler_electric_purchase_fee')\
+        \ | float(0)\n     + states('input_number.boiler_electric_energy_tax') | float(0)\
+        \ %}\n  {% if local_start.date() == now().date()\n        and all_in <= states('sensor.boiler_grid_break_even_electricity_price')\
+        \ | float(0) %}\n    {% set ns.rows = ns.rows + [{'start': as_timestamp(local_start)\
+        \ | int, 'price': row.price | float, 'all_in': all_in}] %}\n  {% endif %}\n\
+        {% endfor %} {{ ns.rows }}"
+      boiler_due: '{% set candidates = boiler_rows | sort(attribute=''price'') | list
+        %} {% set selected = candidates[:states(''input_number.cheap_boiler_hours'')
+        | int(3)] %} {{ is_state(''input_boolean.dynamic_tariffs_enabled'', ''on'')
+        and selected | selectattr(''start'', ''equalto'', current_slot_ts | int) |
+        list | count > 0 }}'
+      daytime_rows: "{% set ns = namespace(rows=[]) %} {% set window_start = as_timestamp(today_at('13:00'))\
+        \ | int %} {% set window_end = as_timestamp(today_at('16:00')) | int %} {%\
+        \ for row in price_rows %}\n  {% set local_start = as_local(as_datetime(row.timestamp))\
+        \ %}\n  {% set start_ts = as_timestamp(local_start) | int %}\n  {% if start_ts\
+        \ >= window_start and start_ts < window_end and start_ts >= current_slot_ts\
+        \ | int %}\n    {% set ns.rows = ns.rows + [{'start': start_ts, 'price': row.price\
+        \ | float}] %}\n  {% endif %}\n{% endfor %} {{ ns.rows }}"
+      daytime_battery_due: '{% set soc = states(''sensor.indevolt_cms_sf2000_battery_soc'')
+        | float(0) %} {% set capacity = states(''input_number.battery_capacity_kwh'')
+        | float(5.8) %} {% set efficiency = states(''input_number.battery_charge_efficiency'')
+        | float(90) / 100 %} {% set power_kw = states(''input_number.battery_power_limit'')
+        | float(2400) / 1000 %} {% set needed_kwh = ([100 - soc, 0] | max) / 100 *
+        capacity %} {% set hours_needed = (needed_kwh / (power_kw * efficiency)) |
+        round(0, ''ceil'') | int %} {% set max_hours = states(''input_number.cheap_battery_hours'')
+        | int(3) %} {% set charge_hours = [hours_needed, max_hours] | min %} {% set
+        selected = (daytime_rows | sort(attribute=''price'') | list)[:charge_hours]
+        %} {{ 13 <= now().hour < 16 and hours_needed > 0 and selected | selectattr(''start'',
+        ''equalto'', current_slot_ts | int) | list | count > 0 }}'
+      night_window_start_ts: "{% if now().hour < 7 %}\n  {{ as_timestamp(today_at('21:00')\
+        \ - timedelta(days=1)) | int }}\n{% else %}\n  {{ as_timestamp(today_at('21:00'))\
+        \ | int }}\n{% endif %}"
+      night_window_end_ts: "{% if now().hour < 7 %}\n  {{ as_timestamp(today_at('07:00'))\
+        \ | int }}\n{% else %}\n  {{ as_timestamp(today_at('07:00') + timedelta(days=1))\
+        \ | int }}\n{% endif %}"
+      night_rows: "{% set ns = namespace(rows=[]) %} {% for row in price_rows %}\n\
+        \  {% set local_start = as_local(as_datetime(row.timestamp)) %}\n  {% set\
+        \ start_ts = as_timestamp(local_start) | int %}\n  {% if start_ts >= night_window_start_ts\
+        \ | int and start_ts < night_window_end_ts | int and start_ts >= current_slot_ts\
+        \ | int %}\n    {% set ns.rows = ns.rows + [{'start': start_ts, 'price': row.price\
+        \ | float}] %}\n  {% endif %}\n{% endfor %} {{ ns.rows }}"
+      night_battery_due: '{% set soc = states(''sensor.indevolt_cms_sf2000_battery_soc'')
+        | float(0) %} {% set capacity = states(''input_number.battery_capacity_kwh'')
+        | float(5.8) %} {% set efficiency = states(''input_number.battery_charge_efficiency'')
+        | float(90) / 100 %} {% set power_kw = states(''input_number.battery_power_limit'')
+        | float(2400) / 1000 %} {% set needed_kwh = ([100 - soc, 0] | max) / 100 *
+        capacity %} {% set hours_needed = (needed_kwh / (power_kw * efficiency)) |
+        round(0, ''ceil'') | int %} {% set max_hours = states(''input_number.cheap_battery_hours'')
+        | int(3) %} {% set charge_hours = [hours_needed, max_hours] | min %} {% set
+        selected = (night_rows | sort(attribute=''price'') | list)[:charge_hours]
+        %} {{ (now().hour >= 21 or now().hour < 7) and hours_needed > 0 and selected
+        | selectattr(''start'', ''equalto'', current_slot_ts | int) | list | count
+        > 0 }}'
+      battery_due: '{{ is_state(''input_boolean.dynamic_tariffs_enabled'', ''on'')
+        and ((daytime_battery_due | bool) or (night_battery_due | bool)) }}'
+  - if:
+    - condition: template
+      value_template: '{{ (boiler_due | bool) and is_state(''input_boolean.price_schedule_boiler'',
+        ''off'') }}'
+    then:
+    - action: input_boolean.turn_on
+      target:
+        entity_id: input_boolean.price_schedule_boiler
+  - if:
+    - condition: template
+      value_template: '{{ not (boiler_due | bool) and is_state(''input_boolean.price_schedule_boiler'',
+        ''on'') }}'
+    then:
+    - action: input_boolean.turn_off
+      target:
+        entity_id: input_boolean.price_schedule_boiler
+  - if:
+    - condition: template
+      value_template: '{{ (battery_due | bool) and is_state(''input_boolean.price_schedule_battery'',
+        ''off'') }}'
+    then:
+    - action: input_boolean.turn_on
+      target:
+        entity_id: input_boolean.price_schedule_battery
+  - if:
+    - condition: template
+      value_template: '{{ not (battery_due | bool) and is_state(''input_boolean.price_schedule_battery'',
+        ''on'') }}'
+    then:
+    - action: input_boolean.turn_off
+      target:
+        entity_id: input_boolean.price_schedule_battery
+  mode: single

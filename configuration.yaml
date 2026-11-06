@@ -118,6 +118,94 @@ input_number:
     max: 3.0
     step: 0.001
     unit_of_measurement: "kW"
+  cheap_battery_hours:
+    name: "Maximum battery grid-charge hours per window"
+    min: 1
+    max: 6
+    step: 1
+    # initial: 3
+    unit_of_measurement: "h"
+    mode: box
+  battery_capacity_kwh:
+    name: "Battery usable capacity"
+    min: 1
+    max: 30
+    step: 0.1
+    # initial: 5.8
+    unit_of_measurement: "kWh"
+    mode: box
+  battery_charge_efficiency:
+    name: "Battery grid-charge efficiency"
+    min: 70
+    max: 100
+    step: 1
+    # initial: 90
+    unit_of_measurement: "%"
+    mode: box
+  cheap_boiler_hours:
+    name: "Boiler cheapest hours per day"
+    min: 1
+    max: 8
+    step: 1
+    # initial: 3
+    unit_of_measurement: "h"
+    mode: box
+  boiler_gas_price_all_in:
+    name: "Boiler comparison: all-in gas price"
+    min: 0
+    max: 5
+    step: 0.0001
+    # initial: 1.869
+    unit_of_measurement: "€/m³"
+    mode: box
+  boiler_electric_purchase_fee:
+    name: "Boiler comparison: electricity purchase fee"
+    min: 0
+    max: 0.5
+    step: 0.00001
+    # initial: 0.01803
+    unit_of_measurement: "€/kWh"
+    mode: box
+  boiler_electric_energy_tax:
+    name: "Boiler comparison: electricity energy tax"
+    min: 0
+    max: 0.5
+    step: 0.00001
+    # initial: 0.11085
+    unit_of_measurement: "€/kWh"
+    mode: box
+  boiler_gas_efficiency:
+    name: "Boiler comparison: gas heating efficiency"
+    min: 50
+    max: 100
+    step: 1
+    # initial: 90
+    unit_of_measurement: "%"
+    mode: box
+  boiler_electric_efficiency:
+    name: "Boiler comparison: electric heating efficiency"
+    min: 50
+    max: 100
+    step: 1
+    # initial: 98
+    unit_of_measurement: "%"
+    mode: box
+  boiler_surplus_on_threshold:
+    name: "Boiler turn-on surplus threshold"
+    min: 0
+    max: 6
+    step: 0.1
+    initial: 1.8
+    unit_of_measurement: "kW"
+    mode: box
+  boiler_surplus_off_threshold:
+    name: "Boiler turn-off surplus threshold"
+    min: -6
+    max: 0
+    step: 0.1
+    initial: -1.1
+    unit_of_measurement: "kW"
+    mode: box
 
 input_boolean:
   boiler_block_battery:
@@ -131,6 +219,15 @@ input_boolean:
   force_cheap_energy:
     name: "Force Cheap Energy"
     icon: mdi:flash
+  dynamic_tariffs_enabled:
+    name: "Use dynamic tariffs"
+    icon: mdi:cash-clock
+  price_schedule_battery:
+    name: "Price schedule: battery charge"
+    icon: mdi:battery-charging
+  price_schedule_boiler:
+    name: "Price schedule: boiler"
+    icon: mdi:water-boiler
 
 template:
 # Combine separate DSMR import/export state changes before calculating surplus.
@@ -203,6 +300,25 @@ template:
        {{ states('sensor.power_surplus') not in ['unknown', 'unavailable'] and states('input_number.real_time_battery_power') not in ['unknown', 'unavailable'] }}
      state: '{{ states(''sensor.power_surplus'') | float + states(''input_number.real_time_battery_power'') | float }}'
      #state: '{{ states(''sensor.power_surplus'') | float - states(''sensor.indevolt_cms_sf2000_battery_power'') | float / 1000 }}'
+
+ - sensor:
+   - name: "Boiler grid break-even electricity price"
+     unique_id: boiler_grid_break_even_electricity_price
+     unit_of_measurement: "€/kWh"
+     state_class: measurement
+     availability: >-
+       {{ is_number(states('input_number.boiler_gas_price_all_in'))
+          and is_number(states('input_number.boiler_gas_efficiency'))
+          and is_number(states('input_number.boiler_electric_efficiency')) }}
+     state: >-
+       {% set gas_price = states('input_number.boiler_gas_price_all_in') | float %}
+       {% set gas_efficiency = states('input_number.boiler_gas_efficiency') | float / 100 %}
+       {% set electric_efficiency = states('input_number.boiler_electric_efficiency') | float / 100 %}
+       {{ (gas_price * electric_efficiency / (9.769 * gas_efficiency)) | round(5) }}
+     attributes:
+       gas_price_including_variable_costs: >-
+         {{ states('input_number.boiler_gas_price_all_in') | float | round(5) }}
+       gas_heat_content_kwh_per_m3: 9.769
 
 # Define utility meters
 utility_meter:
@@ -448,19 +564,19 @@ template battery_fast:
           (as_timestamp(now()) - (state_attr('sensor.battery_ct_surplus', 'received_at') | float(0)) > 15
            or as_timestamp(now()) - as_timestamp(states.sensor.power_surplus.last_updated, 0) > 120)) }}
   variables:
-    ts: '{{ as_timestamp(now()) }}'
+    ts: '{{ as_timestamp(now()) | float(0) }}'
     weight: '{{ [[states(''input_number.battery_fast_weight'') | float(0), 0] | max, 100] | min / 100 }}'
     ct_kw: '{{ states(''sensor.battery_ct_surplus'') | float(0) }}'
     ct_at: '{{ state_attr(''sensor.battery_ct_surplus'', ''received_at'') | float(0) }}'
     ct_command_kw: '{{ state_attr(''sensor.battery_ct_surplus'', ''battery_command_kw'') | float(0) }}'
     smart_kw: '{{ states(''sensor.power_surplus'') | float(0) }}'
     settle_seconds: '{{ states(''input_number.battery_response_settle_seconds'') | float(10) }}'
-    command_changed_at: '{{ as_timestamp(states.input_number.real_time_battery_power.last_changed, 0) }}'
-    settled: '{{ ct_at - command_changed_at >= settle_seconds }}'
+    command_changed_at: '{{ as_timestamp(states.input_number.real_time_battery_power.last_changed, 0) | float(0) }}'
+    settled: '{{ (ct_at | float(0)) - (command_changed_at | float(0)) >= (settle_seconds | float(10)) }}'
     fresh: |-
       {{ is_number(states('sensor.battery_ct_surplus'))
          and is_number(states('sensor.power_surplus'))
-         and 0 <= ts - ct_at <= 15
+         and 0 <= (ts | float(0)) - (ct_at | float(0)) <= 15
          and 0 <= ts - as_timestamp(states.sensor.power_surplus.last_updated, 0) <= 120
          and ct_at >= as_timestamp(states.input_number.battery_fast_weight.last_changed, 0) }}
     previous: '{{ state_attr(''sensor.battery_fast_surplus'', ''reference'') or {} }}'
