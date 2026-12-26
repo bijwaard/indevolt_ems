@@ -85,11 +85,16 @@ The grid measurements from the P1 meter can be distributed using ser2net:
    separate import/export sensors in kW, or adapt one of the
    [meter examples](examples/README.md#meter-inputs). Do not install multiple
    definitions for the same entity.
-6. Copy the root configuration's `Battery Virtual State` and `battery_surplus`
-   template sensors into your `template:` configuration. The measured battery
-   power template is useful for monitoring, but is not used as the controller's
-   remembered power. Check actual entity IDs after loading: existing registry
-   entries may retain an older entity ID despite a `default_entity_id`.
+6. Copy the root configuration's `Battery Virtual State`, `battery_surplus` and
+   `Total PV generation` template sensors into your `template:` configuration.
+   Battery charging from PV surplus is capped at this total PV reading; if it is
+   missing or stale, PV-only charging is blocked. Force Cheap Energy and the
+   dynamic battery price schedule bypass this cap. Include the two PV report
+   sensors from `mqtt_pv/`, or adapt the template to your own fresh PV inputs.
+   The measured battery power template is useful for monitoring, but is not used
+   as the controller's remembered power. Check actual entity IDs after loading:
+   existing registry entries may retain an older entity ID despite a
+   `default_entity_id`.
 7. Merge `script battery:` from the root configuration if you want the
    configurable increase/decrease buttons. Preserve your existing
    `script: !include scripts.yaml`. Home Assistant supports separately labelled
@@ -103,11 +108,9 @@ The grid measurements from the P1 meter can be distributed using ser2net:
    explicit `switch.<your_boiler>` entity. Also replace the switch entity in the
    virtual-state synchronization automation. Otherwise omit these four boiler
    automations and keep the block helper off.
-10. If you enable the PV gate, also merge `boiler_pv_threshold_enabled`,
-    `boiler_pv_on_threshold`, the `Total PV generation` template sensor and both
-    PV last-report MQTT sensors from the shared `mqtt_pv/` fragments included by
-    both supplied MQTT variants. With the gate off, these extra PV entities are
-    not needed for boiler control.
+10. If you enable the optional boiler PV gate, also merge
+    `boiler_pv_threshold_enabled` and `boiler_pv_on_threshold`. The shared total
+    PV template and its MQTT report sensors are covered in step 6.
 11. Check the configuration with Home Assistant's configuration check before
     restarting/reloading. Inspect the new sensors and helpers before enabling
     battery control. Disable old **battery charging**, **battery discharge**,
@@ -356,6 +359,10 @@ equipment.
 
 ## Optional boiler and cheap-energy control
 
+- Battery charging from PV surplus is limited to the lower of the available
+  surplus, total PV generation and the configured battery power limit. The limit
+  is also enforced after damping, so charging is reduced immediately if PV falls.
+  Force Cheap Energy and the dynamic battery price schedule bypass the PV cap.
 - Boiler on: `battery_surplus > boiler_surplus_on_threshold` for 10 seconds,
   Force Cheap Energy turning on, or the dynamic price schedule turning on.
   `input_boolean.boiler_pv_threshold_enabled` optionally adds a minimum total-PV

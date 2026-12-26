@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 from test_control import Model, control
 
 class CurrentSurplusTests(unittest.TestCase):
-    def evaluate(self, grid, command, stale, state='charging', fast=False):
+    def evaluate(self, grid, command, stale, state='charging', fast=False, pv=10, force='off', schedule='off'):
         m = Model()
         for key, value in {
             'sensor.power_surplus': grid,
@@ -15,7 +15,9 @@ class CurrentSurplusTests(unittest.TestCase):
             'input_number.battery_power_limit': 3000,
             'input_number.battery_min_power_difference': 100,
             'sensor.indevolt_cms_sf2000_battery_soc': 50,
-            'input_boolean.force_cheap_energy': 'off',
+            'sensor.total_pv_generation': pv,
+            'input_boolean.force_cheap_energy': force,
+            'input_boolean.price_schedule_battery': schedule,
         }.items():
             m.s.put(key, value, 1000)
         ctx = {'trigger': NS(id='fast' if fast else 'smart_or_settings',
@@ -44,6 +46,39 @@ class CurrentSurplusTests(unittest.TestCase):
         x = self.evaluate(-3, 2, 4, fast=True)
         self.assertAlmostEqual(x['battery_surplus'], 0.8)
         self.assertAlmostEqual(x['new_power_kw'], 0.8)
+
+
+    def test_pv_surplus_charging_is_capped_by_available_generation(self):
+        x = self.evaluate(3, 0, 3, pv=0.6)
+        self.assertAlmostEqual(x['target'], 0.6)
+        self.assertAlmostEqual(x['new_power_kw'], 0.3)
+
+    def test_existing_charge_is_immediately_capped_if_pv_falls(self):
+        x = self.evaluate(0.5, 2, 99, pv=0.6)
+        self.assertAlmostEqual(x['target'], 0.6)
+        self.assertAlmostEqual(x['new_power_kw'], 0.6)
+
+    def test_unavailable_pv_fails_safe_for_surplus_charging(self):
+        x = self.evaluate(3, 0, 3, pv='unavailable')
+        self.assertEqual(x['target'], 0)
+        self.assertEqual(x['new_power_kw'], 0)
+
+    def test_force_and_scheduled_cheap_charging_bypass_pv_cap(self):
+        for force, schedule in [('on', 'off'), ('off', 'on')]:
+            with self.subTest(force=force, schedule=schedule):
+                x = self.evaluate(0.5, 0, 0.5, pv=0.2, force=force, schedule=schedule)
+                self.assertEqual(x['target'], 3)
+                self.assertEqual(x['new_power_kw'], 1.5)
+                self.assertGreater(x['new_power_kw'], 0.2)
+
+    def test_pv_cap_does_not_limit_discharge(self):
+        x = self.evaluate(-2, 0, -2, pv=0)
+        self.assertEqual(x['target'], -2)
+        self.assertEqual(x['new_power_kw'], -1)
+
+    def test_battery_control_reacts_to_pv_generation_changes(self):
+        trigger_entities = control['triggers'][0]['entity_id']
+        self.assertIn('sensor.total_pv_generation', trigger_entities)
 
     def test_derived_sensor_value_cannot_change_result(self):
         results = [self.evaluate(0.4, 0.6, stale)['new_power_kw']

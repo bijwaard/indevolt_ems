@@ -114,6 +114,7 @@
   - trigger: state
     entity_id:
     - sensor.power_surplus
+    - sensor.total_pv_generation
     - input_number.battery_power_limit
     - input_number.battery_damping_percent
     - input_number.battery_min_power_difference
@@ -165,20 +166,27 @@
           {{ smart_surplus_kw + current }}
         {% endif %}
       soc: '{{ states(''sensor.indevolt_cms_sf2000_battery_soc'') | float(0) }}'
+      pv_generation_kw: '{{ states(''sensor.total_pv_generation'') | float(0) }}'
       target: |
+        {% set limit_kw = (states('input_number.battery_power_limit') | float(2400)) / 1000 %}
         {% if is_force_cheap %}
-          {{ (states('input_number.battery_power_limit') | float(2400)) / 1000 }}
+          {{ limit_kw }}
         {% elif battery_surplus > 0.05 and soc < 100 %}
-          {{ [ battery_surplus, ((states('input_number.battery_power_limit') | float(2400)) / 1000) ] | min }}
+          {{ [ battery_surplus, pv_generation_kw, limit_kw ] | min }}
         {% elif battery_surplus < -0.05 and soc > 10 %}
           {{ [ battery_surplus, -((states('input_number.battery_power_limit') | float(2400)) / 1000) ] | max }}
         {% else %}
           0.0
         {% endif %}
       new_power_kw: |
+        {% set limit_kw = (states('input_number.battery_power_limit') | float(2400)) / 1000 %}
         {% set val = target if fast_update else current + (target - current) * damping %}
-        {{ [[val, (states('input_number.battery_power_limit') | float(2400)) / 1000] | min,
-            -(states('input_number.battery_power_limit') | float(2400)) / 1000] | max }}
+        {% set bounded = [[val, limit_kw] | min, -limit_kw] | max %}
+        {% if not is_force_cheap and bounded > 0 %}
+          {{ [bounded, pv_generation_kw] | min }}
+        {% else %}
+          {{ bounded }}
+        {% endif %}
   - choose:
     - conditions:
       - condition: template
