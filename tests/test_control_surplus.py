@@ -58,8 +58,17 @@ class CurrentSurplusTests(unittest.TestCase):
         self.assertAlmostEqual(x['target'], 0.6)
         self.assertAlmostEqual(x['new_power_kw'], 0.6)
 
-    def test_unavailable_pv_fails_safe_for_surplus_charging(self):
-        x = self.evaluate(3, 0, 3, pv='unavailable')
+    def test_unknown_or_unavailable_pv_skips_the_extra_cap(self):
+        for pv in ('unknown', 'unavailable'):
+            with self.subTest(pv=pv):
+                x = self.evaluate(3, 0, 3, pv=pv)
+                self.assertFalse(x['pv_generation_available'])
+                self.assertEqual(x['target'], 3)
+                self.assertEqual(x['new_power_kw'], 1.5)
+
+    def test_valid_zero_pv_still_caps_surplus_charging_at_zero(self):
+        x = self.evaluate(3, 0, 3, pv=0)
+        self.assertTrue(x['pv_generation_available'])
         self.assertEqual(x['target'], 0)
         self.assertEqual(x['new_power_kw'], 0)
 
@@ -68,8 +77,20 @@ class CurrentSurplusTests(unittest.TestCase):
             with self.subTest(force=force, schedule=schedule):
                 x = self.evaluate(0.5, 0, 0.5, pv=0.2, force=force, schedule=schedule)
                 self.assertEqual(x['target'], 3)
-                self.assertEqual(x['new_power_kw'], 1.5)
+                self.assertEqual(x['new_power_kw'], 3)
                 self.assertGreater(x['new_power_kw'], 0.2)
+
+    def test_pv_cap_correction_bypasses_minimum_difference(self):
+        guard = control['actions'][1]['choose'][0]['conditions'][2]['value_template']
+        m = Model()
+        args = {'is_force_cheap': False, 'pv_generation_available': True,
+                'current': 0.65, 'pv_generation_kw': 0.6,
+                'target': 0.6, 'min_difference_kw': 0.1}
+        self.assertTrue(m.render(guard, args))
+        args['current'] = 0.5
+        self.assertFalse(m.render(guard, args))
+        args.update(pv_generation_available=False, current=0.65, pv_generation_kw=0)
+        self.assertFalse(m.render(guard, args))
 
     def test_pv_cap_does_not_limit_discharge(self):
         x = self.evaluate(-2, 0, -2, pv=0)

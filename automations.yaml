@@ -10,7 +10,8 @@
       {% set pv_threshold = states('input_number.boiler_pv_on_threshold') | float(1.8) %}
       {% set pv_kw = states('sensor.total_pv_generation') %}
       {{ surplus > surplus_threshold
-         and (not pv_gate_enabled or (is_number(pv_kw) and pv_kw | float(0) >= pv_threshold)) }}
+         and (not pv_gate_enabled or not is_number(pv_kw)
+              or pv_kw | float(0) >= pv_threshold) }}
     for:
       seconds: 10
   - trigger: state
@@ -35,7 +36,8 @@
         {% set pv_threshold = states('input_number.boiler_pv_on_threshold') | float(1.8) %}
         {% set pv_kw = states('sensor.total_pv_generation') %}
         {{ surplus > surplus_threshold
-           and (not pv_gate_enabled or (is_number(pv_kw) and pv_kw | float(0) >= pv_threshold)) }}
+           and (not pv_gate_enabled or not is_number(pv_kw)
+              or pv_kw | float(0) >= pv_threshold) }}
     - condition: state
       entity_id: input_boolean.force_cheap_energy
       state: 'on'
@@ -87,6 +89,10 @@
     entity_id: input_boolean.force_cheap_energy
     to: 'off'
     id: force_ended
+  - trigger: state
+    entity_id: input_boolean.price_schedule_boiler
+    to: 'off'
+    id: price_window_ended
   conditions: []
   actions:
   - condition: template
@@ -166,13 +172,18 @@
           {{ smart_surplus_kw + current }}
         {% endif %}
       soc: '{{ states(''sensor.indevolt_cms_sf2000_battery_soc'') | float(0) }}'
-      pv_generation_kw: '{{ states(''sensor.total_pv_generation'') | float(0) }}'
+      pv_generation_kw: '{{ states(''sensor.total_pv_generation'') }}'
+      pv_generation_available: '{{ is_number(states(''sensor.total_pv_generation'')) }}'
       target: |
         {% set limit_kw = (states('input_number.battery_power_limit') | float(2400)) / 1000 %}
         {% if is_force_cheap %}
           {{ limit_kw }}
         {% elif battery_surplus > 0.05 and soc < 100 %}
-          {{ [ battery_surplus, pv_generation_kw, limit_kw ] | min }}
+          {% if pv_generation_available %}
+            {{ [battery_surplus, pv_generation_kw | float(0), limit_kw] | min }}
+          {% else %}
+            {{ [battery_surplus, limit_kw] | min }}
+          {% endif %}
         {% elif battery_surplus < -0.05 and soc > 10 %}
           {{ [ battery_surplus, -((states('input_number.battery_power_limit') | float(2400)) / 1000) ] | max }}
         {% else %}
@@ -180,10 +191,14 @@
         {% endif %}
       new_power_kw: |
         {% set limit_kw = (states('input_number.battery_power_limit') | float(2400)) / 1000 %}
-        {% set val = target if fast_update else current + (target - current) * damping %}
+        {% if fast_update or is_force_cheap %}
+          {% set val = target %}
+        {% else %}
+          {% set val = current + (target - current) * damping %}
+        {% endif %}
         {% set bounded = [[val, limit_kw] | min, -limit_kw] | max %}
-        {% if not is_force_cheap and bounded > 0 %}
-          {{ [bounded, pv_generation_kw] | min }}
+        {% if not is_force_cheap and pv_generation_available and bounded > 0 %}
+          {{ [bounded, pv_generation_kw | float(0)] | min }}
         {% else %}
           {{ bounded }}
         {% endif %}
@@ -196,7 +211,10 @@
           {{ is_state('input_boolean.boiler_block_battery', 'off')
              or new_power_kw | float < current | float }}
       - condition: template
-        value_template: '{{ (target - current) | abs > min_difference_kw }}'
+        value_template: >-
+          {{ (not is_force_cheap and pv_generation_available
+              and current > (pv_generation_kw | float(0)))
+             or ((target - current) | abs > min_difference_kw) }}
       sequence:
       - action: input_number.set_value
         target:

@@ -359,17 +359,22 @@ equipment.
 
 ## Optional boiler and cheap-energy control
 
-- Battery charging from PV surplus is limited to the lower of the available
-  surplus, total PV generation and the configured battery power limit. The limit
-  is also enforced after damping, so charging is reduced immediately if PV falls.
-  Force Cheap Energy and the dynamic battery price schedule bypass the PV cap.
+- Battery charging follows the measured P1 surplus. When total PV generation is
+  available, it adds a cap at the lower of PV generation and the configured
+  battery power limit; if PV generation is `unknown` or `unavailable`, that extra
+  cap is skipped and P1 surplus control continues. A valid 0 W PV measurement
+  still caps PV charging at 0 W. When active, the cap is enforced after damping
+  and bypasses the minimum-difference filter if current charging exceeds PV.
+  Force Cheap Energy and the dynamic battery price schedule bypass both the PV
+  cap and damping.
 - Boiler on: `battery_surplus > boiler_surplus_on_threshold` for 10 seconds,
   Force Cheap Energy turning on, or the dynamic price schedule turning on.
   `input_boolean.boiler_pv_threshold_enabled` optionally adds a minimum total-PV
   requirement, set by `input_number.boiler_pv_on_threshold`. When enabled, a valid
-  0 W reading is still a measurement and fails any positive threshold; missing or
-  stale data also blocks surplus-based starts. Force Cheap Energy and the dynamic
-  price schedule remain independent overrides. PV reports are considered stale
+  0 W reading is still a measurement and fails any positive threshold. If PV data
+  is missing or stale, the extra PV check is skipped and the normal surplus
+  threshold still applies. Force Cheap Energy and the dynamic price schedule
+  remain independent overrides. PV reports are considered stale
 after 120 seconds; the time-based availability check re-evaluates once per minute.
 - `input_boolean.boiler_requested_on` remembers the requested relay state.
   Only a new off-to-on **request** starts the 30-second battery block. Repeated

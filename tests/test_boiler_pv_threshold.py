@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import math
 from pathlib import Path
 import unittest
+from types import SimpleNamespace as NS
 import yaml
 from jinja2.nativetypes import NativeEnvironment
 
@@ -28,6 +29,7 @@ class PVThresholdTests(unittest.TestCase):
         cls.config = read('configuration.yaml')
         cls.automations = read('automations.yaml')
         cls.boiler_on = next(a for a in cls.automations if a['alias'] == 'Boiler on')
+        cls.boiler_off = next(a for a in cls.automations if a['alias'] == 'Boiler off')
         cls.trigger_gate = cls.boiler_on['triggers'][0]['value_template']
         cls.condition_gate = next(c['value_template'] for c in cls.boiler_on['conditions'][1]['conditions'] if c['condition'] == 'template')
         cls.pv_sensor = next(s for section in cls.config['template'] if isinstance(section, dict) for s in section.get('sensor', []) if s.get('unique_id') == 'total_pv_generation')
@@ -48,14 +50,16 @@ class PVThresholdTests(unittest.TestCase):
     def state(self, entity):
         return self.states.get(entity, 'unknown')
 
-    def render(self, template):
-        return NativeEnvironment().from_string(template).render(
+    def render(self, template, context=None):
+        result = NativeEnvironment().from_string(template).render(
             states=self.state,
             is_state=lambda entity, value: self.state(entity) == value,
             is_number=is_number,
             now=lambda: self.now,
             as_timestamp=self.timestamp,
-        ).strip().lower() == 'true'
+            **(context or {}),
+        )
+        return result is True or str(result).strip().lower() == 'true'
 
     @staticmethod
     def timestamp(value, default=0):
@@ -95,12 +99,15 @@ class PVThresholdTests(unittest.TestCase):
         self.assertTrue(self.render(self.trigger_gate))
         self.assertTrue(self.can_start())
 
-    def test_missing_and_unavailable_pv_fail_closed_when_gate_enabled(self):
+    def test_missing_or_unavailable_pv_skips_only_the_extra_gate(self):
         for pv in ('unknown', 'unavailable', 'not-a-number'):
             with self.subTest(pv=pv):
                 self.states['sensor.total_pv_generation'] = pv
+                self.assertTrue(self.render(self.trigger_gate))
+                self.assertTrue(self.can_start())
+                self.states['sensor.battery_surplus'] = '1.8'
                 self.assertFalse(self.render(self.trigger_gate))
-                self.assertFalse(self.can_start())
+                self.states['sensor.battery_surplus'] = '2.0'
 
     def test_pv_gate_does_not_block_force_or_price_schedule_overrides(self):
         self.states['sensor.total_pv_generation'] = 'unavailable'
@@ -109,6 +116,20 @@ class PVThresholdTests(unittest.TestCase):
                 self.states[entity] = 'on'
                 self.assertTrue(self.can_start())
                 self.states[entity] = 'off'
+
+    def test_price_window_end_triggers_boiler_off_when_surplus_is_low_enough(self):
+        trigger = next((t for t in self.boiler_off['triggers']
+                        if t.get('entity_id') == 'input_boolean.price_schedule_boiler'
+                        and t.get('to') == 'off'), None)
+        self.assertIsNotNone(trigger)
+        self.assertEqual(trigger.get('id'), 'price_window_ended')
+        self.states['input_boolean.force_cheap_energy'] = 'off'
+        self.states['input_boolean.price_schedule_boiler'] = 'off'
+        self.states['sensor.battery_surplus'] = '1.8'
+        guard = self.boiler_off['actions'][0]['value_template']
+        self.assertTrue(self.render(guard, {'trigger': NS(id='price_window_ended')}))
+        self.states['input_boolean.force_cheap_energy'] = 'on'
+        self.assertFalse(self.render(guard, {'trigger': NS(id='price_window_ended')}))
 
     def test_surplus_threshold_remains_strict(self):
         self.states['sensor.battery_surplus'] = '1.8'
