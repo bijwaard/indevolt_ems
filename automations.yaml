@@ -4,8 +4,13 @@
   triggers:
   - trigger: template
     value_template: >-
-      {{ states('sensor.battery_surplus') | float(0)
-         > states('input_number.boiler_surplus_on_threshold') | float(1.8) }}
+      {% set surplus = states('sensor.battery_surplus') | float(0) %}
+      {% set surplus_threshold = states('input_number.boiler_surplus_on_threshold') | float(1.8) %}
+      {% set pv_gate_enabled = is_state('input_boolean.boiler_pv_threshold_enabled', 'on') %}
+      {% set pv_threshold = states('input_number.boiler_pv_on_threshold') | float(1.8) %}
+      {% set pv_kw = states('sensor.total_pv_generation') %}
+      {{ surplus > surplus_threshold
+         and (not pv_gate_enabled or (is_number(pv_kw) and pv_kw | float(0) >= pv_threshold)) }}
     for:
       seconds: 10
   - trigger: state
@@ -24,8 +29,13 @@
     conditions:
     - condition: template
       value_template: >-
-        {{ states('sensor.battery_surplus') | float(0)
-           > states('input_number.boiler_surplus_on_threshold') | float(1.8) }}
+        {% set surplus = states('sensor.battery_surplus') | float(0) %}
+        {% set surplus_threshold = states('input_number.boiler_surplus_on_threshold') | float(1.8) %}
+        {% set pv_gate_enabled = is_state('input_boolean.boiler_pv_threshold_enabled', 'on') %}
+        {% set pv_threshold = states('input_number.boiler_pv_on_threshold') | float(1.8) %}
+        {% set pv_kw = states('sensor.total_pv_generation') %}
+        {{ surplus > surplus_threshold
+           and (not pv_gate_enabled or (is_number(pv_kw) and pv_kw | float(0) >= pv_threshold)) }}
     - condition: state
       entity_id: input_boolean.force_cheap_energy
       state: 'on'
@@ -51,7 +61,7 @@
   - action: switch.turn_on
     continue_on_error: true
     target:
-      device_id: ef9813aa9e883f924d40150519fe6d74
+      device_id: YOUR_BOILER_DEVICE_ID
   - if:
     - condition: template
       value_template: '{{ new_on_request }}'
@@ -94,7 +104,7 @@
       entity_id: input_boolean.boiler_requested_on
   - action: switch.turn_off
     target:
-      device_id: ef9813aa9e883f924d40150519fe6d74
+      device_id: YOUR_BOILER_DEVICE_ID
   mode: single
 - id: '1787741065937'
   alias: battery control
@@ -187,7 +197,7 @@
           value: '{{ new_power_kw | round(3) }}'
       - action: indevolt.charge
         data:
-          device_id: c9489c0a5a20c9227366b0680f81b482
+          device_id: YOUR_INDEVOLT_DEVICE_ID
           target_soc: 100
           power: '{{ (new_power_kw | float * 1000) | round(0) }}'
     - conditions:
@@ -203,7 +213,7 @@
           value: '{{ new_power_kw | round(3) }}'
       - action: indevolt.discharge
         data:
-          device_id: c9489c0a5a20c9227366b0680f81b482
+          device_id: YOUR_INDEVOLT_DEVICE_ID
           target_soc: 10
           power: '{{ (new_power_kw | float * -1000) | round(0) }}'
     - conditions:
@@ -325,7 +335,7 @@
         incl_vat: true
         price_type: market
         interval: hour
-        config_entry: 01M6NPR1AQVTQJ3RA1Q3N66B3C
+        config_entry: YOUR_ENERGYZERO_CONFIG_ENTRY_ID
         start: '{{ now().date() }}'
         end: '{{ now().date() }}'
       response_variable: energy_prices
@@ -335,7 +345,7 @@
         incl_vat: true
         price_type: market
         interval: hour
-        config_entry: 01M6NPR1AQVTQJ3RA1Q3N66B3C
+        config_entry: YOUR_ENERGYZERO_CONFIG_ENTRY_ID
         start: '{{ now().date() + timedelta(days=1) }}'
         end: '{{ now().date() + timedelta(days=1) }}'
       response_variable: energy_prices_tomorrow

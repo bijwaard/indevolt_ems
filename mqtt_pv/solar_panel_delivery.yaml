@@ -1,0 +1,12 @@
+name: "Solar Panel Delivery"
+state_topic: "domoticz/out"
+value_template: >
+  {% if value_json.name == 'Solar uitbouw' and value_json.svalue2 is not none and value_json.svalue2 != 'unknown' %}
+    {{ value_json.svalue2 | float * 0.001 }}
+  {% else %}
+    {{ states('sensor.solar_panel_delivery') | float('nan') }}
+  {% endif %}
+unit_of_measurement: "kWh"
+# device_class: energy
+state_class: total_increasing
+unique_id: "solar_panel_delivery"

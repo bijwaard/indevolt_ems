@@ -1,0 +1,10 @@
+name: "Solar Panel TriPhase Last Report"
+state_topic: "domoticz/in"
+value_template: >
+  {% if value_json.name == 'CT2:power_median' and value_json.svalue is not none %}
+    {{ now().isoformat() }}
+  {% else %}
+    {{ states('sensor.solar_panel_triphase_last_report') }}
+  {% endif %}
+entity_category: diagnostic
+unique_id: "solar_panel_triphase_last_report"

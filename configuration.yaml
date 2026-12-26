@@ -10,15 +10,6 @@ automation: !include automations.yaml
 script: !include scripts.yaml
 scene: !include scenes.yaml
 
-homeassistant:
-  external_url: "http://127.0.0.1:8000/"
-  internal_url: "http://localhost:8123"
-
-zha:
-  zigpy_config:
-    znp_config:
-      tx_power: 20
-
 #mqtt: !include mqtt_with_smartmeter.yaml
 mqtt: !include mqtt_without_smartmeter.yaml
 
@@ -198,6 +189,14 @@ input_number:
     initial: 1.8
     unit_of_measurement: "kW"
     mode: box
+  boiler_pv_on_threshold:
+    name: "Boiler minimum PV generation to turn on"
+    min: 0
+    max: 6
+    step: 0.1
+    initial: 1.8
+    unit_of_measurement: "kW"
+    mode: box
   boiler_surplus_off_threshold:
     name: "Boiler turn-off surplus threshold"
     min: -6
@@ -228,6 +227,9 @@ input_boolean:
   price_schedule_boiler:
     name: "Price schedule: boiler"
     icon: mdi:water-boiler
+  boiler_pv_threshold_enabled:
+    name: "Require PV threshold for boiler surplus starts"
+    icon: mdi:white-balance-sunny
 
 template:
 # Combine separate DSMR import/export state changes before calculating surplus.
@@ -300,6 +302,29 @@ template:
        {{ states('sensor.power_surplus') not in ['unknown', 'unavailable'] and states('input_number.real_time_battery_power') not in ['unknown', 'unavailable'] }}
      state: '{{ states(''sensor.power_surplus'') | float + states(''input_number.real_time_battery_power'') | float }}'
      #state: '{{ states(''sensor.power_surplus'') | float - states(''sensor.indevolt_cms_sf2000_battery_power'') | float / 1000 }}'
+
+ - sensor:
+   - name: "Total PV generation"
+     unique_id: total_pv_generation
+     unit_of_measurement: "kW"
+     device_class: power
+     state_class: measurement
+     # Require numeric PV readings and matching MQTT reports within 120 seconds.
+     availability: >-
+       {% set pv3 = states('sensor.solar_panel_triphase') %}
+       {% set pv1 = states('sensor.solar_panel_delivery2') %}
+       {% set pv3_report = states('sensor.solar_panel_triphase_last_report') %}
+       {% set pv1_report = states('sensor.solar_panel_delivery2_last_report') %}
+       {% set now_ts = as_timestamp(now()) %}
+       {{ is_number(pv3) and is_number(pv1)
+          and as_timestamp(pv3_report, 0) > 0
+          and as_timestamp(pv1_report, 0) > 0
+          and 0 <= now_ts - as_timestamp(pv3_report, 0) <= 120
+          and 0 <= now_ts - as_timestamp(pv1_report, 0) <= 120 }}
+     state: >-
+       {% set pv_w = states('sensor.solar_panel_triphase') | float(0)
+          + states('sensor.solar_panel_delivery2') | float(0) %}
+       {{ ([pv_w / 1000, 0] | max) | round(3) }}
 
  - sensor:
    - name: "Boiler grid break-even electricity price"

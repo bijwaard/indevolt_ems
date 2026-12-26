@@ -31,18 +31,16 @@ device IDs before enabling its automations.
 
 | File | Purpose |
 | --- | --- |
-| [configuration.yaml](configuration.yaml) | Helpers, template sensors, power-limit scripts and installation-specific configuration |
+| [configuration.yaml](configuration.yaml) | Example helpers, template sensors and power-limit scripts to merge into your configuration |
 | [automations.yaml](automations.yaml) | Battery control, dynamic-tariff schedule, helper reset and optional boiler automations |
 | [battery_panel.yaml](battery_panel.yaml) | Full dashboard definition with monitoring and controls |
-| [mqtt_without_smartmeter.yaml](mqtt_without_smartmeter.yaml) | Optional Domoticz MQTT PV sensors; not a replacement for the controller's grid-power inputs |
-| [mqtt_with_smartmeter.yaml](mqtt_with_smartmeter.yaml) | Optional Domoticz MQTT PV sensors and smart-meter as replacement for the controller's grid-power inputs |
+| [mqtt_without_smartmeter.yaml](mqtt_without_smartmeter.yaml) | MQTT sensors without the smart-meter entities; includes shared PV sensor fragments |
+| [mqtt_with_smartmeter.yaml](mqtt_with_smartmeter.yaml) | MQTT sensors with the smart-meter entities; includes the same shared PV sensor fragments |
+| [mqtt_pv/](mqtt_pv/) | Shared Domoticz MQTT PV sensors, each defined once and included by both MQTT variants |
 | [examples/](examples/README.md) | Portable helper, meter and dashboard snippets with installation instructions |
 
-Note that MQTT was initially used to publish grid power from Domoticz, 
-the grid measurements from the P1 meter are now distributed using ser2net:
+The grid measurements from the P1 meter can be distributed using ser2net:
 
-- In Home Assistant the TCP port (e.g. socket://192.168.0.160:5555) from ser2net is used via the DSMR Smart Meter integration.
-- The socat command is used to give Domotics a virtual serial port (e.g. /dev/ttyUSB10).
 
 ## Requirements
 
@@ -75,7 +73,7 @@ the grid measurements from the P1 meter are now distributed using ser2net:
    button. Replace all `indevolt_cms_sf2000` references with your actual entities.
    Confirm that real-time mode reports `charging`, `discharging` and `standby`,
    or adapt the `Battery Virtual State` template to your integration's values.
-3. Replace the battery device ID `c9489c0a5a20c9227366b0680f81b482` in both
+3. Replace the battery device ID `YOUR_INDEVOLT_DEVICE_ID` in both
    `indevolt` actions. This is an installation-specific device registry ID,
    not the battery model or serial number. Select your device in the action
    editor and inspect the resulting YAML to obtain the correct ID.
@@ -101,59 +99,53 @@ the grid measurements from the P1 meter are now distributed using ser2net:
    automations. Keep IDs unique and avoid installing a second copy.
 9. If using the boiler, also add **Boiler on**, **Boiler off**,
    **Boiler Safety Block Turn Off** and **Boiler virtual state follows switch changes**.
-   Replace boiler device ID
-   `ef9813aa9e883f924d40150519fe6d74`, or replace its action targets with your
+   Replace `YOUR_BOILER_DEVICE_ID` in the boiler actions, or replace their targets with your
    explicit `switch.<your_boiler>` entity. Also replace the switch entity in the
    virtual-state synchronization automation. Otherwise omit these four boiler
    automations and keep the block helper off.
-10. Check the configuration with Home Assistant's configuration check before
+10. If you enable the PV gate, also merge `boiler_pv_threshold_enabled`,
+    `boiler_pv_on_threshold`, the `Total PV generation` template sensor and both
+    PV last-report MQTT sensors from the shared `mqtt_pv/` fragments included by
+    both supplied MQTT variants. With the gate off, these extra PV entities are
+    not needed for boiler control.
+11. Check the configuration with Home Assistant's configuration check before
     restarting/reloading. Inspect the new sensors and helpers before enabling
     battery control. Disable old **battery charging**, **battery discharge**,
     **battery idle**, charging/discharging reset automations, or other
     controllers that issue competing commands. Keep the new helper-reset
     automation enabled.
-11. Add the dashboard. `battery_panel.yaml` is a **whole dashboard** (`views:`),
+12. Add the dashboard. `battery_panel.yaml` is a **whole dashboard** (`views:`),
     not a single card. Use a new dashboard's raw configuration editor, or merge
     its view into your existing dashboard. Replace/remove unrelated entities.
     [examples/controls-card.yaml](examples/controls-card.yaml) is a smaller card
     that also exposes the configurable limit-step scripts.
 
 Do not replace your whole `configuration.yaml` with the root example. It contains
-local URLs, Zigbee settings, gas/energy meters, unrelated appliance sensors and
+gas/energy meters, unrelated appliance sensors and
 includes for `scripts.yaml`, `scenes.yaml` and `themes`, which are not provided.
 Keep your own `default_config:` and existing integration settings. MQTT is optional;
-the supplied MQTT file alone does not provide the grid meter entities expected
-by `sensor.power_surplus`.
+the supplied MQTT file provides optional PV sensors but does not provide the grid
+meter entities expected by `sensor.power_surplus`. The optional boiler PV gate
+uses the two PV sensor entities and their report timestamps from the selected
+MQTT file. It is controlled separately from the surplus threshold.
 
-## Installation-specific IDs
+## Home Assistant instance IDs
 
-The YAML contains IDs copied from one working Home Assistant installation. They
-are registry IDs, not device model numbers or serial numbers, and they must match
-the integration entries in the Home Assistant instance where these automations run.
+The YAML uses generic placeholders for registry IDs. Replace these with values
+from the Home Assistant instance where the automations will run; do not copy
+IDs from another instance.
 
-- **Indevolt device ID:** `c9489c0a5a20c9227366b0680f81b482` appears in the
-  `indevolt.charge` and `indevolt.discharge` actions. In **Developer Tools >
-  Actions**, select the Indevolt action and your battery; switch to YAML mode and
-  copy the generated `device_id`.
-- **EnergyZero config-entry ID:** the dynamic-tariff automation calls
-  `energyzero.get_energy_prices` twice, once for today and once for tomorrow.
-  In **Developer Tools > Actions**, choose **EnergyZero: Get energy prices**,
-  select the EnergyZero config entry, then inspect the generated YAML. Replace
-  the `config_entry` value in **both** calls in `automations.yaml`. This ID is
-  specific to the Home Assistant installation; the action requires it.
-- **Boiler device and entity IDs:** replace the boiler plug's `device_id` or
-  action target with your own switch. Also replace the plug `entity_id` used by
+- Replace `YOUR_INDEVOLT_DEVICE_ID` in the `indevolt.charge` and
+  `indevolt.discharge` actions with the device ID generated by your integration.
+- Replace `YOUR_BOILER_DEVICE_ID` in the boiler actions, or change the targets
+  to your own `switch.<your_boiler>` entity. Also update the plug entity used by
   **Boiler virtual state follows switch changes**.
-- **Entity IDs:** replace Indevolt sensor/button names and meter entities with
-  the actual IDs shown under **Developer Tools > States**. A `unique_id` is
-  different: keep it stable for an existing template entity, and make it unique
-  if you install another copy.
-- **Automation IDs:** keep IDs unique within Home Assistant. When merging these
-  automations into an existing setup, change any ID that is already in use.
-
-Do not copy an ID from another Home Assistant instance unless the integration
-entry is the same one in the running instance. Home Assistant's EnergyZero action
-requires the selected config entry: [Get energy prices](https://www.home-assistant.io/actions/energyzero.get_energy_prices/).
+- Replace `YOUR_ENERGYZERO_CONFIG_ENTRY_ID` in both tariff price requests with
+  the config-entry ID generated by your EnergyZero integration.
+- Replace Indevolt sensor/button names and meter entities with IDs from your
+  own Home Assistant instance. Keep existing `unique_id` values stable when
+  updating an installed template entity.
+- Keep automation IDs unique in the target instance.
 
 ## Dynamic tariffs
 
@@ -357,15 +349,21 @@ uses its default for a helper with no saved state). The root file also has some
 battery helpers with active `initial:` lines; those reset on startup as written.
 See [input number state restoration](https://www.home-assistant.io/integrations/input_number/#restore-state).
 
-Charging at 3000 W has been observed on the author's installation. This does
-not establish 3000 W discharge support or compatibility with every battery or
-firmware. Select a limit supported by your installation.
+The configured power limit is a requested limit, not a guarantee of the power
+the battery will accept. Actual charge and discharge power depend on the battery,
+firmware, state of charge and installation. Select a limit supported by your
+equipment.
 
 ## Optional boiler and cheap-energy control
 
 - Boiler on: `battery_surplus > boiler_surplus_on_threshold` for 10 seconds,
   Force Cheap Energy turning on, or the dynamic price schedule turning on.
-  Requires the block helper off and at least one of those requests.
+  `input_boolean.boiler_pv_threshold_enabled` optionally adds a minimum total-PV
+  requirement, set by `input_number.boiler_pv_on_threshold`. When enabled, a valid
+  0 W reading is still a measurement and fails any positive threshold; missing or
+  stale data also blocks surplus-based starts. Force Cheap Energy and the dynamic
+  price schedule remain independent overrides. PV reports are considered stale
+after 120 seconds; the time-based availability check re-evaluates once per minute.
 - `input_boolean.boiler_requested_on` remembers the requested relay state.
   Only a new off-to-on **request** starts the 30-second battery block. Repeated
   on requests still call `switch.turn_on`, even with stale plug status, without

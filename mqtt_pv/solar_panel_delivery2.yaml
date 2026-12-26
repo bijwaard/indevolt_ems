@@ -1,0 +1,12 @@
+name: "Solar Panel Delivery2"
+state_topic: "domoticz/in"
+value_template: >
+  {% if value_json.name == 'inverter:power_median' and value_json.svalue is not none and value_json.svalue != 'unknown' %}
+    {{ value_json.svalue.split(';')[-1] | float*-1.0 | round(2) }}
+  {% else %}
+    {{ states('sensor.solar_panel_delivery2') | float('nan') }}
+  {% endif %}
+unit_of_measurement: "W"
+# device_class: energy
+state_class: total
+unique_id: "solar_panel_delivery2"
